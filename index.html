@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>BLOCKY CARS v3.0 · 3D 物理载具建造与多栖对抗</title>
+  <title>BLOCKY CARS v4.0 · 3D 物理载具建造与多栖对抗</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1220'/%3E%3Cpath d='M16 5L6 10.5v11L16 27l10-5.5v-11L16 5z' fill='none' stroke='%23f4b740' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M16 27V16m10-5.5L16 16 6 10.5' fill='none' stroke='%23f4b740' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/style.css" />
 </head>
@@ -25,7 +25,7 @@
           </svg>
         </div>
         <div class="brand-copy">
-          <h1>BLOCKY CARS <span>v3.0</span></h1>
+          <h1>BLOCKY CARS <span>v4.0</span></h1>
           <span class="offline-tag">纯离线物理引擎</span>
         </div>
       </div>
@@ -139,17 +139,23 @@
       <div class="panel-group">
         <h2 class="sec-title">3D 立体地图</h2>
         <div class="map-grid" id="map-list" role="radiogroup" aria-label="选择 3D 地图">
-          <button type="button" class="map-card active" data-map="proving_ground">
-            <strong>试驾沙盒场</strong>
-            <span>跑道 · 跳台 · 穿环</span>
+          <button type="button" class="map-card eco-grass active" data-map="proving_ground">
+            <i class="map-swatch" aria-hidden="true"></i>
+            <strong>绿茵试驾场</strong>
+            <span>草皮山丘 · 跑道 · 穿环</span>
+            <em class="map-size">370 m</em>
           </button>
-          <button type="button" class="map-card" data-map="skyport_city">
+          <button type="button" class="map-card eco-city" data-map="skyport_city">
+            <i class="map-swatch" aria-hidden="true"></i>
             <strong>云港都市</strong>
             <span>双层立交 · 摩天楼</span>
+            <em class="map-size">280 m</em>
           </button>
-          <button type="button" class="map-card" data-map="neon_circuit">
+          <button type="button" class="map-card eco-neon" data-map="neon_circuit">
+            <i class="map-swatch" aria-hidden="true"></i>
             <strong>霓虹赛道</strong>
             <span>高速闭环 · 飞跃坡</span>
+            <em class="map-size">330 m</em>
           </button>
         </div>
       </div>
@@ -214,25 +220,25 @@
       <div class="panel-group tight">
         <div class="sec-head">
           <h2 class="sec-title">建造工具</h2>
-          <span class="sec-meta" id="g-transform-meta">朝向 0° · 正置</span>
+          <span class="sec-meta" id="g-transform-meta">朝向 前</span>
         </div>
-        <div class="tool-row">
-          <button type="button" class="tool-btn active" data-tool="place">搭建</button>
-          <button type="button" class="tool-btn" data-tool="paint">涂装</button>
-          <button type="button" class="tool-btn" data-tool="pick">吸管</button>
-          <button type="button" class="tool-btn" data-tool="delete">拆除</button>
+        <div class="tool-row tool-row-3" role="group" aria-label="建造工具">
+          <button type="button" class="tool-btn active" data-tool="place" title="搭建：悬停预览 3D 虚影，单击落块 (1)">搭建 <kbd>1</kbd></button>
+          <button type="button" class="tool-btn" data-tool="rotate" title="旋转：单击已放部件循环 6 向 (2 / R)">旋转 <kbd>2/R</kbd></button>
+          <button type="button" class="tool-btn" data-tool="remove" title="拆除：单击移除部件，右键快捷拆除 (3 / X)">拆除 <kbd>3/X</kbd></button>
         </div>
-        <div class="tool-row">
-          <button type="button" class="tool-btn active" id="mirror-btn" title="左右镜像对称开关 (X)">对称 X</button>
-          <button type="button" class="tool-btn" id="g-rot-btn" title="旋转当前零件 90° (R)">旋转 R</button>
-          <button type="button" class="tool-btn" id="g-flip-btn" title="上下翻转当前斜甲/部件 (F)">翻转 F</button>
+        <div class="dir6-wrap">
+          <div class="dir6-head">
+            <span class="dir6-title">6 向朝向</span>
+            <button type="button" class="pill-btn dir-cycle" id="g-rot-btn" title="循环切换朝向 前→后→左→右→上→下 (R)">循环 R</button>
+          </div>
+          <div class="dir6-bar" id="dir6-bar" role="group" aria-label="6 向快捷朝向"></div>
+          <div class="dir6-hint" id="g-dir-hint" role="status" aria-live="polite">待放朝向：朝前 (+Z)</div>
+        </div>
+        <div class="tool-row tool-row-2">
+          <button type="button" class="tool-btn active" id="mirror-btn" title="左右镜像对称开关 (C)">对称 X</button>
           <button type="button" class="tool-btn active" id="g-indicators-btn" title="显示 3D 质心/推力心/升力心">物理心</button>
         </div>
-      </div>
-
-      <div class="panel-group tight">
-        <h2 class="sec-title">16 色工业涂装</h2>
-        <div class="color-grid" id="garage-colors" role="group" aria-label="16 色涂装板"></div>
       </div>
 
       <div class="panel-group parts-group">
@@ -252,7 +258,7 @@
         <span class="legend-item"><i class="dot col"></i>CoL 升力心</span>
       </div>
       <div class="garage-hint">
-        左键操作 · 拖拽旋转 · 滚轮缩放 · 右键拆除 · R 旋转 · F 翻转 · X 对称 · Ctrl+Z/Y 撤销重做
+        左键放置/旋转 · 放置后再点同一部件循环 6 向 · Shift 连续放置 · 右键拆除 · 滚轮缩放 · Ctrl+Z/Y 撤销重做
       </div>
     </div>
 
@@ -566,6 +572,7 @@
   <!-- STRICT DAG SCRIPT LOAD ORDER (TECH_CONTRACT.md Section 1.2) -->
   <script src="js/math.js"></script>
   <script src="js/audio.js"></script>
+  <script src="js/textures.js"></script>
   <script src="js/data.js"></script>
   <script src="js/chest.js"></script>
   <script src="js/renderer.js"></script>

@@ -1,34 +1,41 @@
-/* Blocky Cars Offline v3.0 — Central Data Catalog:
- * 6 categories, 40 parts, 16-color palette, 6 balanced starter slots, 6 AI archetypes,
- * 3 supply chests, 4 repeatable offline missions, connectivity validation, stats, save & JSON I/O.
+/* Blocky Cars Offline v4.0 — Central Data Catalog:
+ * 6 categories, 40 textured parts (each with intrinsic texId & defaultColor — no custom painting),
+ * 6-direction orientation (dir: 0..5, backward-compatible with rot: 0..3),
+ * 6 balanced starter slots, 6 AI archetypes, 3 supply chests, 4 repeatable offline missions,
+ * connectivity validation, engineering stats, v4 save with lossless v3 migration, and JSON blueprint I/O.
  */
 (function (global) {
   'use strict';
 
-  const SAVE_KEY = 'blocky_cars_offline_v3';
+  const SAVE_KEY = 'blocky_cars_offline_v4';
+  const LEGACY_SAVE_KEY = 'blocky_cars_offline_v3';
   const GRID_LIMIT = { minX: -5, maxX: 5, minY: 0, maxY: 7, minZ: -6, maxZ: 6 };
   const MAX_BLOCKS = 120;
   const GRAVITY = 20.0;
 
-  /* 16-color tactical & sci-fi industrial palette */
-  const PALETTE = [
-    { id: 'crimson',  name: '绯红',   hex: '#e85d4a' },
-    { id: 'orange',   name: '烈橙',   hex: '#f97316' },
-    { id: 'amber',    name: '琥珀',   hex: '#f59e0b' },
-    { id: 'gold',     name: '曜金',   hex: '#eab308' },
-    { id: 'lime',     name: '荧光绿', hex: '#84cc16' },
-    { id: 'emerald',  name: '翠绿',   hex: '#10b981' },
-    { id: 'olive',    name: '军绿',   hex: '#4d7c0f' },
-    { id: 'cyan',     name: '电光青', hex: '#06b6d4' },
-    { id: 'sky',      name: '天青',   hex: '#38bdf8' },
-    { id: 'cobalt',   name: '钴蓝',   hex: '#3b82f6' },
-    { id: 'navy',     name: '深海蓝', hex: '#1d4ed8' },
-    { id: 'violet',   name: '赛博紫', hex: '#8b5cf6' },
-    { id: 'pink',     name: '霓虹粉', hex: '#ec4899' },
-    { id: 'pearl',    name: '钛白',   hex: '#e2e8f0' },
-    { id: 'steel',    name: '钢灰',   hex: '#475569' },
-    { id: 'obsidian', name: '曜黑',   hex: '#1e293b' },
-  ];
+  /* Texture tile indices from window.BC_TEXTURES.TEX (with safe offline fallback) */
+  const TEX = (global.BC_TEXTURES && global.BC_TEXTURES.TEX) ? global.BC_TEXTURES.TEX : {
+    NONE: -1,
+    STEEL: 0,
+    HEAVY_CAMO: 1,
+    WOOD: 2,
+    CARBON: 3,
+    HAZARD: 4,
+    TECH: 5,
+    TREAD: 6,
+    GRASS_TOP: 7,
+    GRASS_SIDE: 8,
+    DIRT_ROCK: 9,
+    ASPHALT: 10,
+    URBAN_WALL: 11,
+    NEON_GRID: 12,
+    CRATE: 13,
+    STONE_BRICK: 14,
+    GUNMETAL: 15,
+  };
+
+  /* Kept empty for v4.0 — custom color painting removed; every part uses its intrinsic texId & defaultColor */
+  const PALETTE = [];
 
   /* 6 part categories */
   const PART_CATEGORIES = [
@@ -47,74 +54,85 @@
     legendary: { name: '传奇', color: '#fbbf24' },
   };
 
-  /* 40 Vehicle Modules across 6 Categories — strictly calibrated to g = 20 m/s², rho = 0.16 */
+  /* 40 Vehicle Modules across 6 Categories — strictly aligned with DESIGN_SPEC.md v4.0 §2.3 & TECH_CONTRACT.md v4.0 */
   const PART_TYPES = {
     /* ===== 1. 基础装甲 (armor, 6) ===== */
     wood_block: {
-      id: 'wood_block', name: '轻木块', desc: '超轻廉价 · 极速赛车/轻型滑翔机首选',
+      id: 'wood_block', name: '轻木块', desc: '超轻像素木板 · 极速赛车与轻型滑翔机首选',
       cat: 'armor', buildable: true, rarity: 'common',
+      texId: TEX.WOOD, defaultColor: '#f4e3c9',
       hp: 45, mass: 0.45, dragFactor: 1.0,
       unlockCoins: 0, unlockGems: 0,
     },
     carbon_frame: {
-      id: 'carbon_frame', name: '碳纤维骨架', desc: '航空级超轻高刚度骨架 · 战机与尾梁首选',
+      id: 'carbon_frame', name: '碳纤维骨架', desc: '航空级超轻高刚度编织骨架 · 战机与尾梁首选',
       cat: 'armor', buildable: true, rarity: 'common',
+      texId: TEX.CARBON, defaultColor: '#cbd5e1',
       hp: 65, mass: 0.35, dragFactor: 0.92,
       unlockCoins: 0, unlockGems: 0,
     },
     steel_block: {
-      id: 'steel_block', name: '强化钢块', desc: '均衡装甲 · 通用底盘与车身主结构',
+      id: 'steel_block', name: '强化钢块', desc: '拉丝铆钉均衡装甲 · 通用底盘与车身主结构',
       cat: 'armor', buildable: true, rarity: 'common',
+      texId: TEX.STEEL, defaultColor: '#e2e8f0',
       hp: 110, mass: 1.10, dragFactor: 1.0,
       unlockCoins: 0, unlockGems: 0,
     },
     reactive_armor: {
-      id: 'reactive_armor', name: '重型反应装甲', desc: '爆炸溅射减伤 35% · 重坦核心护甲',
+      id: 'reactive_armor', name: '重型反应装甲', desc: '战术迷彩重甲 · 爆炸溅射减伤 35%',
       cat: 'armor', buildable: true, rarity: 'epic',
+      texId: TEX.HEAVY_CAMO, defaultColor: '#d9e4cc',
       hp: 240, mass: 2.20, blastResist: 0.35, dragFactor: 1.05,
       unlockCoins: 260, unlockGems: 0,
     },
     bumper: {
-      id: 'bumper', name: '防撞保险杠', desc: '撞击伤害 +80% · 自身碰撞减伤 50%',
+      id: 'bumper', name: '防撞保险杠', desc: '黄黑警示重杠 · 撞击伤害 +80%，自身碰撞减伤 50%',
       cat: 'armor', buildable: true, rarity: 'common',
+      texId: TEX.HAZARD, defaultColor: '#f8fafc',
       hp: 140, mass: 1.30, ramBonus: 1.8, ramSelfResist: 0.5, dragFactor: 0.95,
       unlockCoins: 0, unlockGems: 0,
     },
     neon_block: {
-      id: 'neon_block', name: '霓虹光块', desc: '高亮自发光装饰装甲 · 支持 16 色涂装',
+      id: 'neon_block', name: '霓虹光块', desc: '高亮自发光赛博网格装甲 · 炫酷光效机身',
       cat: 'armor', buildable: true, rarity: 'rare',
+      texId: TEX.NEON_GRID, defaultColor: '#38bdf8',
       hp: 95, mass: 0.85, emissive: 0.95, dragFactor: 1.0,
       unlockCoins: 140, unlockGems: 0,
     },
 
     /* ===== 2. 造型斜甲 (shape, 5) ===== */
     slope_45: {
-      id: 'slope_45', name: '45°斜甲', desc: '低风阻斜甲 · 支持 R 旋转与 F 上下翻转',
+      id: 'slope_45', name: '45°斜甲', desc: '低风阻钢制斜甲 · 放置后单击可切换 6 向朝向',
       cat: 'shape', buildable: true, rarity: 'common',
-      hp: 105, mass: 0.90, dragFactor: 0.72, canFlip: true,
+      texId: TEX.STEEL, defaultColor: '#e2e8f0',
+      hp: 105, mass: 0.90, dragFactor: 0.72,
       unlockCoins: 0, unlockGems: 0,
     },
     slope_inner: {
-      id: 'slope_inner', name: '内角斜甲', desc: '凹角过渡斜甲 · 无缝拼接倾斜车身与舱盖',
+      id: 'slope_inner', name: '内角斜甲', desc: '凹角过渡斜甲 · 放置后单击可切换 6 向朝向',
       cat: 'shape', buildable: true, rarity: 'common',
-      hp: 100, mass: 0.88, dragFactor: 0.78, canFlip: true,
+      texId: TEX.STEEL, defaultColor: '#d8e1ec',
+      hp: 100, mass: 0.88, dragFactor: 0.78,
       unlockCoins: 0, unlockGems: 0,
     },
     slope_outer: {
-      id: 'slope_outer', name: '外角斜甲', desc: '凸角锥形斜甲 · 显著降低正面空气阻力',
+      id: 'slope_outer', name: '外角斜甲', desc: '碳纤凸角锥形斜甲 · 显著降低正面空气阻力',
       cat: 'shape', buildable: true, rarity: 'common',
-      hp: 95, mass: 0.75, dragFactor: 0.65, canFlip: true,
+      texId: TEX.CARBON, defaultColor: '#dce4ef',
+      hp: 95, mass: 0.75, dragFactor: 0.65,
       unlockCoins: 0, unlockGems: 0,
     },
     wedge_nose: {
       id: 'wedge_nose', name: '楔形车头', desc: '尖锐流线鼻锥 · 最低风阻机头与赛车铲头',
       cat: 'shape', buildable: true, rarity: 'common',
-      hp: 115, mass: 0.85, dragFactor: 0.55, canFlip: true,
+      texId: TEX.CARBON, defaultColor: '#eef2f6',
+      hp: 115, mass: 0.85, dragFactor: 0.55,
       unlockCoins: 0, unlockGems: 0,
     },
     bulletproof_glass: {
-      id: 'bulletproof_glass', name: '防弹玻璃舱', desc: '半透明装甲驾驶舱罩 · 视野与防护兼备',
+      id: 'bulletproof_glass', name: '防弹玻璃舱', desc: '半透明科技装甲座舱罩 · 视野与防护兼备',
       cat: 'shape', buildable: true, rarity: 'common',
+      texId: TEX.TECH, defaultColor: '#bae6fd',
       hp: 80, mass: 0.60, alpha: 0.58, dragFactor: 0.82,
       unlockCoins: 0, unlockGems: 0,
     },
@@ -123,6 +141,7 @@
     offroad_wheel: {
       id: 'offroad_wheel', name: '越野车轮', desc: '全地形长行程悬架 · 高抓地爬坡稳健',
       cat: 'drive', buildable: true, rarity: 'common',
+      texId: TEX.TREAD, defaultColor: '#e2e8f0',
       hp: 95, mass: 0.90, dragFactor: 1.0,
       unlockCoins: 0, unlockGems: 0,
       wheel: {
@@ -133,6 +152,7 @@
     race_wheel: {
       id: 'race_wheel', name: '竞速光头胎', desc: '极速 44 m/s · 高侧向抓地与可控手刹漂移',
       cat: 'drive', buildable: true, rarity: 'common',
+      texId: TEX.TREAD, defaultColor: '#fecaca',
       hp: 75, mass: 0.70, dragFactor: 0.92,
       unlockCoins: 0, unlockGems: 0,
       wheel: {
@@ -143,6 +163,7 @@
     monster_wheel: {
       id: 'monster_wheel', name: '巨型怪兽轮', desc: '超长 0.95m 悬架与大轮径 · 轻松碾压障碍坡',
       cat: 'drive', buildable: true, rarity: 'rare',
+      texId: TEX.TREAD, defaultColor: '#fef08a',
       hp: 175, mass: 1.65, dragFactor: 1.12,
       unlockCoins: 220, unlockGems: 0,
       wheel: {
@@ -153,6 +174,7 @@
     tank_tread: {
       id: 'tank_tread', name: '坦克履带', desc: '高耐久强爬坡 · 左右履带差速原地转向',
       cat: 'drive', buildable: true, rarity: 'common',
+      texId: TEX.TREAD, defaultColor: '#cbd5e1',
       hp: 190, mass: 1.85, dragFactor: 1.10,
       unlockCoins: 0, unlockGems: 0,
       wheel: {
@@ -163,6 +185,7 @@
     maglev_wheel: {
       id: 'maglev_wheel', name: '磁悬浮车轮', desc: '1.55m 竖直 PID 悬停 · 无视坑洼全向滑行',
       cat: 'drive', buildable: true, rarity: 'rare',
+      texId: TEX.TECH, defaultColor: '#bae6fd',
       hp: 120, mass: 0.95, dragFactor: 0.85,
       unlockCoins: 0, unlockGems: 0,
       hover: {
@@ -173,6 +196,7 @@
     hover_pad: {
       id: 'hover_pad', name: '反重力悬浮垫', desc: '2.15m 强力气垫托举 · 高机动全向横移与跃升',
       cat: 'drive', buildable: true, rarity: 'epic',
+      texId: TEX.TECH, defaultColor: '#a5f3fc',
       hp: 135, mass: 1.10, dragFactor: 0.88,
       unlockCoins: 0, unlockGems: 0,
       hover: {
@@ -183,6 +207,7 @@
     mech_leg: {
       id: 'mech_leg', name: '机甲步行腿', desc: '稳健双足步态支撑 · 全向横移 + Space 液压高跳',
       cat: 'drive', buildable: true, rarity: 'epic',
+      texId: TEX.HAZARD, defaultColor: '#f1f5f9',
       hp: 185, mass: 1.70, dragFactor: 1.05,
       unlockCoins: 0, unlockGems: 0,
       mechLeg: {
@@ -193,8 +218,9 @@
 
     /* ===== 4. 喷气与航空飞行 (aero, 7) ===== */
     jet_engine: {
-      id: 'jet_engine', name: '喷气加速引擎', desc: '68/125 kN 矢量推力 · 按朝向推进并产生真实力矩',
+      id: 'jet_engine', name: '喷气加速引擎', desc: '68/125 kN 矢量推力 · 单击切换 6 向（朝上可 VTOL 垂直起降）',
       cat: 'aero', buildable: true, rarity: 'common',
+      texId: TEX.GUNMETAL, defaultColor: '#e2e8f0',
       hp: 90, mass: 0.95, dragFactor: 0.90,
       unlockCoins: 0, unlockGems: 0,
       jet: {
@@ -202,8 +228,9 @@
       },
     },
     afterburner: {
-      id: 'afterburner', name: '矢量加力涡扇', desc: '112/205 kN 超强推力 + 矢量偏转俯仰/偏航控制',
+      id: 'afterburner', name: '矢量加力涡扇', desc: '112/205 kN 超强推力 + 矢量控制 · 支持 6 向安装',
       cat: 'aero', buildable: true, rarity: 'epic',
+      texId: TEX.TECH, defaultColor: '#bfdbfe',
       hp: 115, mass: 1.25, dragFactor: 0.86,
       unlockCoins: 0, unlockGems: 0,
       jet: {
@@ -213,6 +240,7 @@
     heli_rotor: {
       id: 'heli_rotor', name: '直升机主旋翼', desc: '640 kN 垂直升力 + 周期变距机动 · 需配尾桨抗反扭',
       cat: 'aero', buildable: true, rarity: 'epic',
+      texId: TEX.GUNMETAL, defaultColor: '#f1f5f9',
       hp: 130, mass: 1.35, dragFactor: 1.0,
       unlockCoins: 0, unlockGems: 0,
       rotor: {
@@ -222,6 +250,7 @@
     tail_rotor: {
       id: 'tail_rotor', name: '直升机尾桨', desc: '抵消主旋翼反扭矩 · 提供 Q/E 精准偏航控制',
       cat: 'aero', buildable: true, rarity: 'common',
+      texId: TEX.HAZARD, defaultColor: '#f8fafc',
       hp: 75, mass: 0.45, dragFactor: 0.85,
       unlockCoins: 0, unlockGems: 0,
       tailRotor: {
@@ -229,9 +258,10 @@
       },
     },
     aero_wing: {
-      id: 'aero_wing', name: '航空升力机翼', desc: '3.2 m² 气动升力面 + 副翼滚转 · 跑道加速拉起升空',
+      id: 'aero_wing', name: '航空升力机翼', desc: '3.2 m² 碳纤气动升力面 + 副翼滚转 · 跑道拉起升空',
       cat: 'aero', buildable: true, rarity: 'common',
-      hp: 75, mass: 0.45, dragFactor: 0.60, canFlip: true,
+      texId: TEX.CARBON, defaultColor: '#f1f5f9',
+      hp: 75, mass: 0.45, dragFactor: 0.60,
       unlockCoins: 0, unlockGems: 0,
       wing: {
         area: 3.2, cl0: 0.20, clSlope: 2.8, stallRad: 0.42, cd0: 0.035,
@@ -241,7 +271,8 @@
     tail_fin: {
       id: 'tail_fin', name: '尾翼稳定器', desc: '方向风标稳定 + 升降舵/方向舵 · 防止战机失控',
       cat: 'aero', buildable: true, rarity: 'common',
-      hp: 70, mass: 0.35, dragFactor: 0.65, canFlip: true,
+      texId: TEX.CARBON, defaultColor: '#fecaca',
+      hp: 70, mass: 0.35, dragFactor: 0.65,
       unlockCoins: 0, unlockGems: 0,
       tailFin: {
         area: 1.8, yawStability: 24, pitchTorque: 55, yawTorque: 44,
@@ -250,6 +281,7 @@
     landing_gear: {
       id: 'landing_gear', name: '航空起落架', desc: '低阻起飞轮组 · 离地 >3m 自动收起减阻',
       cat: 'aero', buildable: true, rarity: 'common',
+      texId: TEX.STEEL, defaultColor: '#e2e8f0',
       hp: 80, mass: 0.50, dragFactor: 0.85,
       unlockCoins: 0, unlockGems: 0,
       wheel: {
@@ -260,8 +292,9 @@
 
     /* ===== 5. 炮塔与武器 (weapon, 9) ===== */
     tank_turret: {
-      id: 'tank_turret', name: '主战坦克炮塔', desc: '高爆拆块重炮 · 抛物弹道与强烈后坐力',
+      id: 'tank_turret', name: '主战坦克炮塔', desc: '迷彩高爆重炮 · 支持 6 向挂载，抛物弹道强后坐力',
       cat: 'weapon', buildable: true, rarity: 'common',
+      texId: TEX.HEAVY_CAMO, defaultColor: '#e2e8f0',
       hp: 130, mass: 2.10, dragFactor: 1.0,
       unlockCoins: 0, unlockGems: 0,
       weapon: {
@@ -272,8 +305,9 @@
       },
     },
     twin_cannon: {
-      id: 'twin_cannon', name: '双联重炮', desc: '58×2 双管齐射 · 毁灭级爆发拆甲重炮',
+      id: 'twin_cannon', name: '双联重炮', desc: '58×2 枪钢双管齐射 · 毁灭级爆发拆甲重炮',
       cat: 'weapon', buildable: true, rarity: 'epic',
+      texId: TEX.GUNMETAL, defaultColor: '#f1f5f9',
       hp: 145, mass: 2.45, dragFactor: 1.05,
       unlockCoins: 320, unlockGems: 0,
       weapon: {
@@ -284,8 +318,9 @@
       },
     },
     mg: {
-      id: 'mg', name: '轻机枪', desc: '高频稳定压制 · 空战狗斗与防空副武器',
+      id: 'mg', name: '轻机枪', desc: '高频枪钢连射压制 · 支持 6 向侧挂/倒挂',
       cat: 'weapon', buildable: true, rarity: 'common',
+      texId: TEX.GUNMETAL, defaultColor: '#e2e8f0',
       hp: 85, mass: 0.90, dragFactor: 0.90,
       unlockCoins: 0, unlockGems: 0,
       weapon: {
@@ -298,6 +333,7 @@
     minigun: {
       id: 'minigun', name: '六管加特林', desc: '旋转六管暴雨弹幕 · 建议搭配液氮冷却核心',
       cat: 'weapon', buildable: true, rarity: 'epic',
+      texId: TEX.GUNMETAL, defaultColor: '#fde68a',
       hp: 115, mass: 1.75, dragFactor: 1.0,
       unlockCoins: 280, unlockGems: 0,
       weapon: {
@@ -310,6 +346,7 @@
     sniper: {
       id: 'sniper', name: '电磁狙击炮', desc: '210 m/s 零下坠穿甲电磁束 · 超远防空狙击',
       cat: 'weapon', buildable: true, rarity: 'epic',
+      texId: TEX.TECH, defaultColor: '#bae6fd',
       hp: 95, mass: 1.65, dragFactor: 0.95,
       unlockCoins: 0, unlockGems: 18,
       weapon: {
@@ -322,6 +359,7 @@
     rocket_pod: {
       id: 'rocket_pod', name: '四联追踪火箭巢', desc: '红外锁定敌方载具 · 自动转弯高爆飞弹',
       cat: 'weapon', buildable: true, rarity: 'legendary',
+      texId: TEX.HAZARD, defaultColor: '#fecdd3',
       hp: 110, mass: 1.70, dragFactor: 0.98,
       unlockCoins: 0, unlockGems: 26,
       weapon: {
@@ -332,8 +370,9 @@
       },
     },
     plasma: {
-      id: 'plasma', name: '等离子脉冲炮', desc: '高速电磁光球 · 对能量护盾造成 1.6× 破盾伤害',
+      id: 'plasma', name: '等离子脉冲炮', desc: '高速赛博光球 · 对能量护盾造成 1.6× 破盾伤害',
       cat: 'weapon', buildable: true, rarity: 'rare',
+      texId: TEX.NEON_GRID, defaultColor: '#7dd3fc',
       hp: 100, mass: 1.35, dragFactor: 0.92,
       unlockCoins: 220, unlockGems: 0,
       weapon: {
@@ -346,6 +385,7 @@
     flamer: {
       id: 'flamer', name: '火焰喷射器', desc: '近距持续烈焰喷射 · 穿透灼烧多块相邻装甲',
       cat: 'weapon', buildable: true, rarity: 'rare',
+      texId: TEX.HAZARD, defaultColor: '#fed7aa',
       hp: 105, mass: 1.20, dragFactor: 0.95,
       unlockCoins: 180, unlockGems: 0,
       weapon: {
@@ -358,6 +398,7 @@
     mortar: {
       id: 'mortar', name: '重型榴弹迫击炮', desc: '高抛曲射重榴弹 · 6.8m 超大溅射越障轰炸',
       cat: 'weapon', buildable: true, rarity: 'legendary',
+      texId: TEX.HEAVY_CAMO, defaultColor: '#e7e5e4',
       hp: 125, mass: 2.20, dragFactor: 1.05,
       unlockCoins: 0, unlockGems: 22,
       weapon: {
@@ -372,6 +413,7 @@
     core: {
       id: 'core', name: '核心驾驶舱', desc: '唯一必需核心 · 自带 100 基础能源与基础陀螺阻尼',
       cat: 'utility', buildable: false, isCore: true, rarity: 'common',
+      texId: TEX.HAZARD, defaultColor: '#fde68a',
       hp: 260, mass: 2.80, dragFactor: 0.95,
       baseEnergy: 100, baseEnergyRegen: 16, baseGyroDamping: 10,
       unlockCoins: 0, unlockGems: 0,
@@ -379,6 +421,7 @@
     shield_gen: {
       id: 'shield_gen', name: '能量护盾发生器', desc: '+220 可回充能量护盾（脱战 3.5s 后 32/s 回复）',
       cat: 'utility', buildable: true, rarity: 'legendary',
+      texId: TEX.NEON_GRID, defaultColor: '#7dd3fc',
       hp: 110, mass: 1.45, dragFactor: 0.95,
       shieldBonus: 220, shieldRegen: 32, shieldDelay: 3.5,
       unlockCoins: 0, unlockGems: 24,
@@ -386,6 +429,7 @@
     gyro: {
       id: 'gyro', name: '陀螺稳定仪', desc: '强力角阻尼与自动扶正力矩 · 显著提升抗翻滚稳定',
       cat: 'utility', buildable: true, rarity: 'common',
+      texId: TEX.TECH, defaultColor: '#ddd6fe',
       hp: 95, mass: 0.90, dragFactor: 0.95,
       unlockCoins: 0, unlockGems: 0,
       gyro: { damping: 28, autoLevelTorque: 65 },
@@ -393,6 +437,7 @@
     cooler: {
       id: 'cooler', name: '液氮冷却核心', desc: '武器与喷气散热 +35%/个 · 过热上限 +25/个',
       cat: 'utility', buildable: true, rarity: 'common',
+      texId: TEX.TECH, defaultColor: '#a5f3fc',
       hp: 90, mass: 0.80, dragFactor: 0.95,
       unlockCoins: 0, unlockGems: 0,
       cooler: { coolBonus: 0.35, heatCapBonus: 25 },
@@ -400,6 +445,7 @@
     fuel_cell: {
       id: 'fuel_cell', name: '高能燃料电池', desc: '喷气能量上限 +60/个 · 回复速度 +12/s',
       cat: 'utility', buildable: true, rarity: 'rare',
+      texId: TEX.HAZARD, defaultColor: '#a7f3d0',
       hp: 85, mass: 0.75, dragFactor: 0.92,
       unlockCoins: 180, unlockGems: 0,
       fuelCell: { energyBonus: 60, regenBonus: 12 },
@@ -407,6 +453,7 @@
     repair_module: {
       id: 'repair_module', name: '战地修复核心', desc: '脱战 4s 后以 18 HP/s 自动修复受损未脱落方块',
       cat: 'utility', buildable: true, rarity: 'epic',
+      texId: TEX.TECH, defaultColor: '#bbf7d0',
       hp: 105, mass: 1.15, dragFactor: 0.98,
       unlockCoins: 240, unlockGems: 0,
       repair: { hpPerSec: 18, delaySec: 4.0 },
@@ -418,13 +465,41 @@
     .filter((p) => p.unlockCoins === 0 && p.unlockGems === 0)
     .map((p) => p.id);
 
-  /* Helper to construct clean block entries */
-  function b(x, y, z, t, c, rot, flip) {
-    return { x, y, z, t, c, rot: rot || 0, flip: Boolean(flip) };
+  /* Safe 6-direction normalizer (uses BC_MATH.normalizeDir when loaded) */
+  function normalizeDirSafe(blockOrDir) {
+    if (global.BC_MATH && typeof global.BC_MATH.normalizeDir === 'function') {
+      return global.BC_MATH.normalizeDir(blockOrDir);
+    }
+    let raw = 0;
+    if (typeof blockOrDir === 'number') {
+      raw = blockOrDir;
+    } else if (blockOrDir && typeof blockOrDir === 'object') {
+      raw = (blockOrDir.dir !== undefined && blockOrDir.dir !== null)
+        ? blockOrDir.dir
+        : (blockOrDir.rot || 0);
+    }
+    const n = Math.floor(Number(raw) || 0);
+    return (n >= 0 && n <= 5) ? n : (((n % 4) + 4) % 4);
+  }
+
+  /* Helper to construct clean textured block entries using intrinsic part defaultColor & dir: 0..5 */
+  function b(x, y, z, t, dir) {
+    const def = PART_TYPES[t] || PART_TYPES.steel_block;
+    const d = normalizeDirSafe(dir || 0);
+    return {
+      x: x | 0,
+      y: y | 0,
+      z: z | 0,
+      t,
+      c: def.defaultColor,
+      dir: d,
+      rot: d < 4 ? d : 0,
+      flip: false,
+    };
   }
 
   /* ============================================================================
-   * 6 Iconic, Balanced, 100%-Connected Default Vehicle Slots (all using starter 27 parts!)
+   * 6 Iconic, Balanced, 100%-Connected Default Vehicle Slots (v4.0 textured intrinsic palette)
    * Coordinate System: +Y up, +Z forward, +X left, -X right.
    * ============================================================================ */
   const DEFAULT_SLOTS = [
@@ -432,31 +507,31 @@
     {
       id: 'slot_tank',
       name: '钢铁堡垒 MK-IV',
-      desc: '6履带差速重坦 · 倾斜正面装甲、主战炮塔、双联机枪与尾部涡轮',
+      desc: '6履带差速重坦 · 铆钉倾斜正面装甲、迷彩主战炮塔、双联机枪与尾部涡轮',
       blocks: [
-        // y=0: 6x tank_tread + armored low belly with gyro & cooler
-        b(-2, 0,  1, 'tank_tread', '#1e293b'), b(2, 0,  1, 'tank_tread', '#1e293b'),
-        b(-2, 0,  0, 'tank_tread', '#1e293b'), b(2, 0,  0, 'tank_tread', '#1e293b'),
-        b(-2, 0, -1, 'tank_tread', '#1e293b'), b(2, 0, -1, 'tank_tread', '#1e293b'),
-        b(-1, 0,  1, 'carbon_frame', '#475569'), b(0, 0,  1, 'carbon_frame', '#475569'), b(1, 0,  1, 'carbon_frame', '#475569'),
-        b(-1, 0,  0, 'steel_block',  '#475569'), b(0, 0,  0, 'gyro',         '#06b6d4'), b(1, 0,  0, 'steel_block',  '#475569'),
-        b(-1, 0, -1, 'carbon_frame', '#475569'), b(0, 0, -1, 'cooler',       '#38bdf8'), b(1, 0, -1, 'carbon_frame', '#475569'),
-        // y=1: Main sloped hull, core cockpit, front bumper & twin rear jets
-        b(0,  1,  0, 'core',        '#f59e0b'),
-        b(-1, 1,  0, 'steel_block', '#3b82f6'), b(1, 1,  0, 'steel_block', '#3b82f6'),
-        b(-2, 1,  0, 'slope_45',    '#3b82f6', 3), b(2, 1, 0, 'slope_45',  '#3b82f6', 1),
-        b(-1, 1,  1, 'steel_block', '#3b82f6'), b(0, 1,  1, 'steel_block', '#e2e8f0'), b(1, 1,  1, 'steel_block', '#3b82f6'),
-        b(-1, 1,  2, 'slope_45',    '#e2e8f0', 0), b(0, 1, 2, 'wedge_nose','#3b82f6', 0), b(1, 1, 2, 'slope_45', '#e2e8f0', 0),
-        b(0,  1,  3, 'bumper',      '#1e293b', 0),
-        b(-1, 1, -1, 'steel_block', '#3b82f6'), b(0, 1, -1, 'steel_block', '#3b82f6'), b(1, 1, -1, 'steel_block', '#3b82f6'),
-        b(-1, 1, -2, 'jet_engine',  '#06b6d4', 0), b(0, 1, -2, 'slope_45', '#1e293b', 2), b(1, 1, -2, 'jet_engine', '#06b6d4', 0),
+        // y=0: 6x tank_tread + lightweight carbon/steel underbelly with gyro & cooler
+        b(-2, 0,  1, 'tank_tread', 0), b(2, 0,  1, 'tank_tread', 0),
+        b(-2, 0,  0, 'tank_tread', 0), b(2, 0,  0, 'tank_tread', 0),
+        b(-2, 0, -1, 'tank_tread', 0), b(2, 0, -1, 'tank_tread', 0),
+        b(-1, 0,  1, 'carbon_frame', 0), b(0, 0,  1, 'carbon_frame', 0), b(1, 0,  1, 'carbon_frame', 0),
+        b(-1, 0,  0, 'steel_block',  0), b(0, 0,  0, 'gyro',         0), b(1, 0,  0, 'steel_block',  0),
+        b(-1, 0, -1, 'carbon_frame', 0), b(0, 0, -1, 'cooler',       0), b(1, 0, -1, 'carbon_frame', 0),
+        // y=1: Main sloped hull, core cockpit, front hazard bumper & twin rear jets
+        b(0,  1,  0, 'core',        0),
+        b(-1, 1,  0, 'steel_block', 0), b(1, 1,  0, 'steel_block', 0),
+        b(-2, 1,  0, 'slope_45',    3), b(2, 1,  0, 'slope_45',    1),
+        b(-1, 1,  1, 'steel_block', 0), b(0, 1,  1, 'steel_block', 0), b(1, 1,  1, 'steel_block', 0),
+        b(-1, 1,  2, 'slope_45',    0), b(0, 1,  2, 'wedge_nose',  0), b(1, 1,  2, 'slope_45',    0),
+        b(0,  1,  3, 'bumper',      0),
+        b(-1, 1, -1, 'steel_block', 0), b(0, 1, -1, 'steel_block', 0), b(1, 1, -1, 'steel_block', 0),
+        b(-1, 1, -2, 'jet_engine',  0), b(0, 1, -2, 'slope_45',    2), b(1, 1, -2, 'jet_engine',  0),
         // y=2: Turret ring, sloped cheek armor & flanking MGs
-        b(0,  2,  0, 'steel_block', '#475569'),
-        b(0,  2, -1, 'steel_block', '#475569'),
-        b(-1, 2,  0, 'slope_45',    '#3b82f6', 3), b(1, 2,  0, 'slope_45', '#3b82f6', 1),
-        b(-1, 2, -1, 'mg',          '#475569', 0), b(1, 2, -1, 'mg',       '#475569', 0),
+        b(0,  2,  0, 'steel_block', 0),
+        b(0,  2, -1, 'steel_block', 0),
+        b(-1, 2,  0, 'slope_45',    3), b(1, 2,  0, 'slope_45',    1),
+        b(-1, 2, -1, 'mg',          0), b(1, 2, -1, 'mg',          0),
         // y=3: Main Battle Tank Cannon centered over CoM
-        b(0,  3,  0, 'tank_turret', '#475569', 0),
+        b(0,  3,  0, 'tank_turret', 0),
       ],
     },
 
@@ -466,26 +541,26 @@
       name: '幽灵磁悬艇',
       desc: '4磁悬浮轮 + 2反重力悬浮垫 · 全向平滑横移、双喷气加速与主炮火力',
       blocks: [
-        // y=0: Wide 4-corner maglev + 2 central high-lift hover pads + ultra-light carbon spine
-        b(-2, 0,  2, 'maglev_wheel', '#06b6d4'), b(2, 0,  2, 'maglev_wheel', '#06b6d4'),
-        b(-2, 0, -2, 'maglev_wheel', '#06b6d4'), b(2, 0, -2, 'maglev_wheel', '#06b6d4'),
-        b(0,  0,  1, 'hover_pad',    '#38bdf8'), b(0, 0, -1, 'hover_pad',    '#38bdf8'),
-        b(0,  0,  0, 'gyro',         '#06b6d4'),
-        b(-1, 0,  2, 'carbon_frame', '#1e293b'), b(0, 0,  2, 'carbon_frame', '#1e293b'), b(1, 0,  2, 'carbon_frame', '#1e293b'),
-        b(-1, 0,  0, 'carbon_frame', '#1e293b'), b(1, 0,  0, 'carbon_frame', '#1e293b'),
-        b(-1, 0, -2, 'carbon_frame', '#1e293b'), b(0, 0, -2, 'carbon_frame', '#1e293b'), b(1, 0, -2, 'carbon_frame', '#1e293b'),
+        // y=0: Wide 4-corner maglev + 2 central high-lift hover pads + carbon spine
+        b(-2, 0,  2, 'maglev_wheel', 0), b(2, 0,  2, 'maglev_wheel', 0),
+        b(-2, 0, -2, 'maglev_wheel', 0), b(2, 0, -2, 'maglev_wheel', 0),
+        b(0,  0,  1, 'hover_pad',    0), b(0, 0, -1, 'hover_pad',    0),
+        b(0,  0,  0, 'gyro',         0),
+        b(-1, 0,  2, 'carbon_frame', 0), b(0, 0,  2, 'carbon_frame', 0), b(1, 0,  2, 'carbon_frame', 0),
+        b(-1, 0,  0, 'carbon_frame', 0), b(1, 0,  0, 'carbon_frame', 0),
+        b(-1, 0, -2, 'carbon_frame', 0), b(0, 0, -2, 'carbon_frame', 0), b(1, 0, -2, 'carbon_frame', 0),
         // y=1: Sleek low-drag hovercraft fuselage + twin rear jets
-        b(0,  1,  0, 'core',              '#f59e0b'),
-        b(0,  1,  1, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  2, 'wedge_nose',        '#e2e8f0', 0),
-        b(-1, 1,  2, 'slope_outer',       '#06b6d4', 3), b(1, 1, 2, 'slope_outer', '#06b6d4', 0),
-        b(-1, 1,  1, 'slope_45',          '#06b6d4', 0), b(1, 1, 1, 'slope_45',    '#06b6d4', 0),
-        b(-1, 1,  0, 'carbon_frame',      '#e2e8f0'),    b(1, 1, 0, 'carbon_frame','#e2e8f0'),
-        b(-1, 1, -1, 'carbon_frame',      '#1e293b'),    b(0, 1, -1, 'cooler',     '#38bdf8'), b(1, 1, -1, 'carbon_frame', '#1e293b'),
-        b(-1, 1, -2, 'jet_engine',        '#38bdf8', 0), b(0, 1, -2, 'slope_45',   '#1e293b', 2), b(1, 1, -2, 'jet_engine', '#38bdf8', 0),
+        b(0,  1,  0, 'core',              0),
+        b(0,  1,  1, 'bulletproof_glass', 0),
+        b(0,  1,  2, 'wedge_nose',        0),
+        b(-1, 1,  2, 'slope_outer',       3), b(1, 1,  2, 'slope_outer',  0),
+        b(-1, 1,  1, 'slope_45',          0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame',      0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-1, 1, -1, 'carbon_frame',      0), b(0, 1, -1, 'cooler',       0), b(1, 1, -1, 'carbon_frame', 0),
+        b(-1, 1, -2, 'jet_engine',        0), b(0, 1, -2, 'slope_45',     2), b(1, 1, -2, 'jet_engine',   0),
         // y=2: Turret & twin rapid-fire MGs
-        b(0,  2, -1, 'tank_turret', '#1e293b', 0),
-        b(-1, 2,  0, 'mg',          '#475569', 0), b(1, 2, 0, 'mg', '#475569', 0),
+        b(0,  2, -1, 'tank_turret', 0),
+        b(-1, 2,  0, 'mg',          0), b(1, 2, 0, 'mg', 0),
       ],
     },
 
@@ -493,35 +568,35 @@
     {
       id: 'slot_jet',
       name: '苍穹矢量战机',
-      desc: '6片航空升力主翼 + 双垂尾 + 双加力涡扇与起落架 · 跑道拉起真正升空空战',
+      desc: '6片碳纤航空升力主翼 + 双垂尾 + 双加力涡扇与起落架 · 跑道拉起真正升空',
       blocks: [
         // y=0: Retractable tricycle landing gear (nose + twin main)
-        b(0,  0,  2, 'landing_gear', '#1e293b'),
-        b(-1, 0, -1, 'landing_gear', '#1e293b'), b(1, 0, -1, 'landing_gear', '#1e293b'),
+        b(0,  0,  2, 'landing_gear', 0),
+        b(-1, 0, -1, 'landing_gear', 0), b(1, 0, -1, 'landing_gear', 0),
         // y=1: Sleek carbon centerline fuselage (CoM & CoT co-planar at y=1!)
-        b(0,  1,  4, 'wedge_nose',        '#e85d4a', 0),
-        b(0,  1,  3, 'carbon_frame',      '#e2e8f0'),
-        b(0,  1,  2, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  1, 'core',              '#f59e0b'),
-        b(0,  1,  0, 'gyro',              '#06b6d4'),
-        b(0,  1, -1, 'cooler',            '#38bdf8'),
-        b(0,  1, -2, 'carbon_frame',      '#475569'),
-        b(0,  1, -3, 'jet_engine',        '#38bdf8', 0),
+        b(0,  1,  4, 'wedge_nose',        0),
+        b(0,  1,  3, 'carbon_frame',      0),
+        b(0,  1,  2, 'bulletproof_glass', 0),
+        b(0,  1,  1, 'core',              0),
+        b(0,  1,  0, 'gyro',              0),
+        b(0,  1, -1, 'cooler',            0),
+        b(0,  1, -2, 'carbon_frame',      0),
+        b(0,  1, -3, 'jet_engine',        0),
         // Twin engine nacelles + twin vector afterburners
-        b(-1, 1,  1, 'slope_45',     '#3b82f6', 0), b(1, 1,  1, 'slope_45',     '#3b82f6', 0),
-        b(-1, 1,  0, 'carbon_frame', '#e2e8f0'),    b(1, 1,  0, 'carbon_frame', '#e2e8f0'),
-        b(-1, 1, -1, 'carbon_frame', '#e2e8f0'),    b(1, 1, -1, 'carbon_frame', '#e2e8f0'),
-        b(-1, 1, -2, 'carbon_frame', '#3b82f6'),    b(1, 1, -2, 'carbon_frame', '#3b82f6'),
-        b(-1, 1, -3, 'afterburner',  '#f97316', 0), b(1, 1, -3, 'afterburner',  '#f97316', 0),
+        b(-1, 1,  1, 'slope_45',     0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame', 0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-1, 1, -1, 'carbon_frame', 0), b(1, 1, -1, 'carbon_frame', 0),
+        b(-1, 1, -2, 'carbon_frame', 0), b(1, 1, -2, 'carbon_frame', 0),
+        b(-1, 1, -3, 'afterburner',  0), b(1, 1, -3, 'afterburner',  0),
         // 6x aero_wing swept delta main wings (S = 19.2 m², CoL closely aligned with CoM!)
-        b(-2, 1,  0, 'aero_wing', '#e2e8f0', 0), b(2, 1,  0, 'aero_wing', '#e2e8f0', 0),
-        b(-3, 1,  0, 'aero_wing', '#e85d4a', 0), b(3, 1,  0, 'aero_wing', '#e85d4a', 0),
-        b(-2, 1, -1, 'aero_wing', '#3b82f6', 0), b(2, 1, -1, 'aero_wing', '#3b82f6', 0),
+        b(-2, 1,  0, 'aero_wing', 0), b(2, 1,  0, 'aero_wing', 0),
+        b(-3, 1,  0, 'aero_wing', 0), b(3, 1,  0, 'aero_wing', 0),
+        b(-2, 1, -1, 'aero_wing', 0), b(2, 1, -1, 'aero_wing', 0),
         // Wing-root autocannons
-        b(-2, 1,  1, 'mg', '#1e293b', 0), b(2, 1, 1, 'mg', '#1e293b', 0),
+        b(-2, 1,  1, 'mg', 0), b(2, 1, 1, 'mg', 0),
         // y=2: Dorsal spine fairing & twin vertical tail fins
-        b(0,  2,  0, 'slope_45', '#3b82f6', 2),
-        b(-1, 2, -2, 'tail_fin', '#e85d4a', 0), b(1, 2, -2, 'tail_fin', '#e85d4a', 0),
+        b(0,  2,  0, 'slope_45', 2),
+        b(-1, 2, -2, 'tail_fin', 0), b(1, 2, -2, 'tail_fin', 0),
       ],
     },
 
@@ -532,29 +607,29 @@
       desc: '主旋翼 + 抗扭尾桨 + 双涡轮推进 + 短翼炮架 · 垂直起降悬停火力压制',
       blocks: [
         // y=0: 4-point cushioned landing gear skids
-        b(-1, 0,  1, 'landing_gear', '#1e293b'), b(1, 0,  1, 'landing_gear', '#1e293b'),
-        b(-1, 0, -1, 'landing_gear', '#1e293b'), b(1, 0, -1, 'landing_gear', '#1e293b'),
-        // y=1: Tandem fuselage, forward nose cannon (balances tail boom so CoM Z ~ 0!), twin jet pods
-        b(0,  1,  2, 'tank_turret',       '#475569', 0),
-        b(0,  1,  1, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  0, 'core',              '#f59e0b'),
-        b(-1, 1,  1, 'slope_45',          '#4d7c0f', 0), b(1, 1, 1, 'slope_45', '#4d7c0f', 0),
-        b(-1, 1,  0, 'carbon_frame',      '#4d7c0f'),    b(1, 1, 0, 'carbon_frame', '#4d7c0f'),
-        b(-2, 1,  0, 'carbon_frame',      '#1e293b'),    b(2, 1, 0, 'carbon_frame', '#1e293b'),
-        b(0,  1, -1, 'gyro',              '#06b6d4'),
-        b(-1, 1, -1, 'jet_engine',        '#475569', 0), b(1, 1, -1, 'jet_engine', '#475569', 0),
+        b(-1, 0,  1, 'landing_gear', 0), b(1, 0,  1, 'landing_gear', 0),
+        b(-1, 0, -1, 'landing_gear', 0), b(1, 0, -1, 'landing_gear', 0),
+        // y=1: Tandem fuselage, forward nose cannon (balances tail boom), twin jet pods
+        b(0,  1,  2, 'tank_turret',       0),
+        b(0,  1,  1, 'bulletproof_glass', 0),
+        b(0,  1,  0, 'core',              0),
+        b(-1, 1,  1, 'slope_45',          0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame',      0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-2, 1,  0, 'carbon_frame',      0), b(2, 1,  0, 'carbon_frame', 0),
+        b(0,  1, -1, 'gyro',              0),
+        b(-1, 1, -1, 'jet_engine',        0), b(1, 1, -1, 'jet_engine',   0),
         // Lightweight carbon tail boom + tail fin + tail rotor
-        b(0,  1, -2, 'carbon_frame', '#4d7c0f'),
-        b(0,  1, -3, 'carbon_frame', '#4d7c0f'),
-        b(0,  1, -4, 'carbon_frame', '#eab308'),
-        b(0,  1, -5, 'tail_rotor',   '#1e293b', 0),
-        // y=2: Rotor mast, forward cooler (aligns CoM Z cleanly under rotor!), stub-wing guns & tail fin
-        b(0,  2,  0, 'carbon_frame', '#1e293b'),
-        b(0,  2,  1, 'cooler',       '#4d7c0f'),
-        b(-2, 2,  0, 'mg',           '#475569', 0), b(2, 2, 0, 'mg', '#475569', 0),
-        b(0,  2, -4, 'tail_fin',     '#4d7c0f', 0),
+        b(0,  1, -2, 'carbon_frame', 0),
+        b(0,  1, -3, 'carbon_frame', 0),
+        b(0,  1, -4, 'carbon_frame', 0),
+        b(0,  1, -5, 'tail_rotor',   0),
+        // y=2: Rotor mast, forward cooler (aligns CoM Z under rotor!), stub-wing guns & tail fin
+        b(0,  2,  0, 'carbon_frame', 0),
+        b(0,  2,  1, 'cooler',       0),
+        b(-2, 2,  0, 'mg',           0), b(2, 2, 0, 'mg', 0),
+        b(0,  2, -4, 'tail_fin',     0),
         // y=3: Main Helicopter Rotor directly over CoM (x=0, z=0)
-        b(0,  3,  0, 'heli_rotor',   '#1e293b', 0),
+        b(0,  3,  0, 'heli_rotor',   0),
       ],
     },
 
@@ -562,30 +637,30 @@
     {
       id: 'slot_racer',
       name: '氮气狂飙 GT',
-      desc: '超低重心轻量化底盘 + 4竞速光头胎 + 三联喷气加力与尾翼 · 漂移竞速之王',
+      desc: '超低重心轻木碳纤底盘 + 4竞速光头胎 + 三联喷气加力与尾翼 · 漂移竞速之王',
       blocks: [
         // y=0: Wide stance 4x race_wheel + ultra-light carbon/wood floorpan with gyro & cooler
-        b(-2, 0,  2, 'race_wheel',   '#1e293b'), b(2, 0,  2, 'race_wheel',   '#1e293b'),
-        b(-2, 0, -2, 'race_wheel',   '#1e293b'), b(2, 0, -2, 'race_wheel',   '#1e293b'),
-        b(-1, 0,  2, 'carbon_frame', '#1e293b'), b(0, 0,  2, 'carbon_frame', '#1e293b'), b(1, 0,  2, 'carbon_frame', '#1e293b'),
-        b(0,  0,  1, 'wood_block',   '#e85d4a'),
-        b(-1, 0,  0, 'carbon_frame', '#e85d4a'), b(0, 0,  0, 'gyro',         '#06b6d4'), b(1, 0,  0, 'carbon_frame', '#e85d4a'),
-        b(0,  0, -1, 'cooler',       '#38bdf8'),
-        b(-1, 0, -2, 'carbon_frame', '#1e293b'), b(0, 0, -2, 'carbon_frame', '#1e293b'), b(1, 0, -2, 'carbon_frame', '#1e293b'),
+        b(-2, 0,  2, 'race_wheel',   0), b(2, 0,  2, 'race_wheel',   0),
+        b(-2, 0, -2, 'race_wheel',   0), b(2, 0, -2, 'race_wheel',   0),
+        b(-1, 0,  2, 'carbon_frame', 0), b(0, 0,  2, 'carbon_frame', 0), b(1, 0,  2, 'carbon_frame', 0),
+        b(0,  0,  1, 'wood_block',   0),
+        b(-1, 0,  0, 'carbon_frame', 0), b(0, 0,  0, 'gyro',         0), b(1, 0,  0, 'carbon_frame', 0),
+        b(0,  0, -1, 'cooler',       0),
+        b(-1, 0, -2, 'carbon_frame', 0), b(0, 0, -2, 'carbon_frame', 0), b(1, 0, -2, 'carbon_frame', 0),
         // y=1: Aerodynamic GT body + triple rear jet/afterburner bank
-        b(0,  1,  0, 'core',              '#f59e0b'),
-        b(0,  1,  1, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  2, 'wedge_nose',        '#e2e8f0', 0),
-        b(0,  1,  3, 'bumper',            '#1e293b', 0),
-        b(-1, 1,  1, 'slope_45',          '#e85d4a', 0), b(1, 1, 1, 'slope_45',     '#e85d4a', 0),
-        b(-1, 1,  0, 'wood_block',        '#f97316'),    b(1, 1, 0, 'wood_block',   '#f97316'),
-        b(-1, 1, -1, 'carbon_frame',      '#e85d4a'),    b(0, 1, -1, 'carbon_frame', '#e2e8f0'), b(1, 1, -1, 'carbon_frame', '#e85d4a'),
-        b(-1, 1, -2, 'jet_engine',        '#06b6d4', 0), b(0, 1, -2, 'afterburner', '#f97316', 0), b(1, 1, -2, 'jet_engine', '#06b6d4', 0),
+        b(0,  1,  0, 'core',              0),
+        b(0,  1,  1, 'bulletproof_glass', 0),
+        b(0,  1,  2, 'wedge_nose',        0),
+        b(0,  1,  3, 'bumper',            0),
+        b(-1, 1,  1, 'slope_45',          0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'wood_block',        0), b(1, 1,  0, 'wood_block',   0),
+        b(-1, 1, -1, 'carbon_frame',      0), b(0, 1, -1, 'carbon_frame', 0), b(1, 1, -1, 'carbon_frame', 0),
+        b(-1, 1, -2, 'jet_engine',        0), b(0, 1, -2, 'afterburner',  0), b(1, 1, -2, 'jet_engine',   0),
         // y=2: Single rear aero_wing GT spoiler (keeps profile = 'ground'!) + roof gun
-        b(-1, 2, -2, 'carbon_frame', '#1e293b'),
-        b(0,  2, -2, 'aero_wing',    '#f59e0b', 0),
-        b(1,  2, -2, 'carbon_frame', '#1e293b'),
-        b(0,  2, -1, 'mg',           '#475569', 0),
+        b(-1, 2, -2, 'carbon_frame', 0),
+        b(0,  2, -2, 'aero_wing',    0),
+        b(1,  2, -2, 'carbon_frame', 0),
+        b(0,  2, -1, 'mg',           0),
       ],
     },
 
@@ -593,172 +668,172 @@
     {
       id: 'slot_mech',
       name: '泰坦步行者',
-      desc: '双足机甲步行腿 + 重装肩甲 + 双肩重炮与喷气助跳 · 全向横移立体压制',
+      desc: '双足警示机甲腿 + 重装肩甲 + 双肩重炮与喷气助跳 · 全向横移立体压制',
       blocks: [
         // y=0: Twin heavy bipedal mech legs
-        b(-1, 0,  0, 'mech_leg', '#475569'), b(1, 0, 0, 'mech_leg', '#475569'),
+        b(-1, 0,  0, 'mech_leg', 0), b(1, 0, 0, 'mech_leg', 0),
         // y=1: Reinforced pelvis & hip gyro
-        b(-1, 1,  0, 'steel_block', '#1e293b'), b(0, 1, 0, 'steel_block', '#475569'), b(1, 1, 0, 'steel_block', '#1e293b'),
-        b(0,  1,  1, 'bumper',      '#8b5cf6', 0),
-        b(0,  1, -1, 'gyro',        '#06b6d4'),
+        b(-1, 1,  0, 'steel_block', 0), b(0, 1, 0, 'steel_block', 0), b(1, 1, 0, 'steel_block', 0),
+        b(0,  1,  1, 'bumper',      0),
+        b(0,  1, -1, 'gyro',        0),
         // y=2: Broad armored chest, core cockpit, twin arm MGs & backpack jump jets
-        b(0,  2,  0, 'core',              '#f59e0b'),
-        b(0,  2,  1, 'bulletproof_glass', '#38bdf8'),
-        b(-1, 2,  0, 'steel_block',       '#8b5cf6'), b(1, 2, 0, 'steel_block', '#8b5cf6'),
-        b(-2, 2,  0, 'carbon_frame',      '#e2e8f0'), b(2, 2, 0, 'carbon_frame','#e2e8f0'),
-        b(-1, 2,  1, 'slope_45',          '#8b5cf6', 0), b(1, 2, 1, 'slope_45', '#8b5cf6', 0),
-        b(-2, 2,  1, 'mg',                '#475569', 0), b(2, 2, 1, 'mg',       '#475569', 0),
-        b(-1, 2, -1, 'jet_engine',        '#06b6d4', 0), b(0, 2, -1, 'cooler',  '#38bdf8'), b(1, 2, -1, 'jet_engine', '#06b6d4', 0),
+        b(0,  2,  0, 'core',              0),
+        b(0,  2,  1, 'bulletproof_glass', 0),
+        b(-1, 2,  0, 'steel_block',       0), b(1, 2,  0, 'steel_block',  0),
+        b(-2, 2,  0, 'carbon_frame',      0), b(2, 2,  0, 'carbon_frame', 0),
+        b(-1, 2,  1, 'slope_45',          0), b(1, 2,  1, 'slope_45',     0),
+        b(-2, 2,  1, 'mg',                0), b(2, 2,  1, 'mg',           0),
+        b(-1, 2, -1, 'jet_engine',        0), b(0, 2, -1, 'cooler',       0), b(1, 2, -1, 'jet_engine', 0),
         // y=3: Shoulder pauldrons, armored head, upper gyro & dual shoulder tank turrets!
-        b(-2, 3,  0, 'tank_turret', '#475569', 0), b(2, 3, 0, 'tank_turret', '#475569', 0),
-        b(-1, 3,  0, 'slope_inner', '#e2e8f0', 3), b(1, 3, 0, 'slope_inner', '#e2e8f0', 1),
-        b(0,  3,  0, 'slope_45',    '#8b5cf6', 0),
-        b(0,  3, -1, 'gyro',        '#06b6d4'),
+        b(-2, 3,  0, 'tank_turret', 0), b(2, 3, 0, 'tank_turret', 0),
+        b(-1, 3,  0, 'slope_inner', 3), b(1, 3, 0, 'slope_inner', 1),
+        b(0,  3,  0, 'slope_45',    0),
+        b(0,  3, -1, 'gyro',        0),
       ],
     },
   ];
 
   /* ============================================================================
-   * 6 Distinct Combat-Ready AI Archetypes (showcasing epic & legendary parts too!)
+   * 6 Distinct Combat-Ready AI Archetypes (intrinsic textures + epic/legendary showcase)
    * ============================================================================ */
   const AI_ARCHETYPES = {
     tank: {
       id: 'tank', name: '铁锤反应重坦', role: 'tank', preferredRange: 34,
       blocks: [
-        b(-2, 0,  1, 'tank_tread', '#1e293b'), b(2, 0,  1, 'tank_tread', '#1e293b'),
-        b(-2, 0,  0, 'tank_tread', '#1e293b'), b(2, 0,  0, 'tank_tread', '#1e293b'),
-        b(-2, 0, -1, 'tank_tread', '#1e293b'), b(2, 0, -1, 'tank_tread', '#1e293b'),
-        b(-1, 0,  1, 'carbon_frame', '#475569'), b(0, 0,  1, 'carbon_frame', '#475569'), b(1, 0,  1, 'carbon_frame', '#475569'),
-        b(-1, 0,  0, 'steel_block',  '#475569'), b(0, 0,  0, 'gyro',         '#06b6d4'), b(1, 0,  0, 'steel_block',  '#475569'),
-        b(-1, 0, -1, 'carbon_frame', '#475569'), b(0, 0, -1, 'cooler',       '#38bdf8'), b(1, 0, -1, 'carbon_frame', '#475569'),
-        b(0,  1,  0, 'core',           '#f59e0b'),
-        b(-1, 1,  0, 'reactive_armor', '#e85d4a'), b(1, 1,  0, 'reactive_armor', '#e85d4a'),
-        b(-1, 1,  1, 'reactive_armor', '#e85d4a'), b(0, 1,  1, 'reactive_armor', '#1e293b'), b(1, 1,  1, 'reactive_armor', '#e85d4a'),
-        b(-1, 1,  2, 'slope_45',       '#e85d4a', 0), b(0, 1, 2, 'bumper', '#1e293b', 0), b(1, 1, 2, 'slope_45', '#e85d4a', 0),
-        b(-1, 1, -1, 'steel_block',    '#475569'), b(0, 1, -1, 'repair_module', '#10b981'), b(1, 1, -1, 'steel_block', '#475569'),
-        b(-1, 1, -2, 'jet_engine',     '#f97316', 0), b(1, 1, -2, 'jet_engine', '#f97316', 0),
-        b(0,  2,  0, 'steel_block',    '#475569'),
-        b(-1, 2,  0, 'flamer',         '#f97316', 0), b(1, 2, 0, 'mg', '#475569', 0),
-        b(0,  3,  0, 'twin_cannon',    '#1e293b', 0),
+        b(-2, 0,  1, 'tank_tread', 0), b(2, 0,  1, 'tank_tread', 0),
+        b(-2, 0,  0, 'tank_tread', 0), b(2, 0,  0, 'tank_tread', 0),
+        b(-2, 0, -1, 'tank_tread', 0), b(2, 0, -1, 'tank_tread', 0),
+        b(-1, 0,  1, 'carbon_frame', 0), b(0, 0,  1, 'carbon_frame', 0), b(1, 0,  1, 'carbon_frame', 0),
+        b(-1, 0,  0, 'steel_block',  0), b(0, 0,  0, 'gyro',         0), b(1, 0,  0, 'steel_block',  0),
+        b(-1, 0, -1, 'carbon_frame', 0), b(0, 0, -1, 'cooler',       0), b(1, 0, -1, 'carbon_frame', 0),
+        b(0,  1,  0, 'core',           0),
+        b(-1, 1,  0, 'reactive_armor', 0), b(1, 1,  0, 'reactive_armor', 0),
+        b(-1, 1,  1, 'reactive_armor', 0), b(0, 1,  1, 'reactive_armor', 0), b(1, 1,  1, 'reactive_armor', 0),
+        b(-1, 1,  2, 'slope_45',       0), b(0, 1,  2, 'bumper',         0), b(1, 1,  2, 'slope_45',       0),
+        b(-1, 1, -1, 'steel_block',    0), b(0, 1, -1, 'repair_module',  0), b(1, 1, -1, 'steel_block',    0),
+        b(-1, 1, -2, 'jet_engine',     0), b(1, 1, -2, 'jet_engine',     0),
+        b(0,  2,  0, 'steel_block',    0),
+        b(-1, 2,  0, 'flamer',         0), b(1, 2,  0, 'mg',             0),
+        b(0,  3,  0, 'twin_cannon',    0),
       ],
     },
 
     maglev: {
       id: 'maglev', name: '幻影等离子悬艇', role: 'maglev', preferredRange: 32,
       blocks: [
-        b(-2, 0,  2, 'maglev_wheel', '#06b6d4'), b(2, 0,  2, 'maglev_wheel', '#06b6d4'),
-        b(-2, 0, -2, 'maglev_wheel', '#06b6d4'), b(2, 0, -2, 'maglev_wheel', '#06b6d4'),
-        b(0,  0,  1, 'hover_pad',    '#38bdf8'), b(0, 0, -1, 'hover_pad',    '#38bdf8'),
-        b(0,  0,  0, 'gyro',         '#06b6d4'),
-        b(-1, 0,  2, 'carbon_frame', '#1e293b'), b(0, 0,  2, 'carbon_frame', '#1e293b'), b(1, 0,  2, 'carbon_frame', '#1e293b'),
-        b(-1, 0,  0, 'carbon_frame', '#1e293b'), b(1, 0,  0, 'carbon_frame', '#1e293b'),
-        b(-1, 0, -2, 'carbon_frame', '#1e293b'), b(0, 0, -2, 'carbon_frame', '#1e293b'), b(1, 0, -2, 'carbon_frame', '#1e293b'),
-        b(0,  1,  0, 'core',         '#f59e0b'),
-        b(0,  1,  1, 'neon_block',   '#06b6d4'),
-        b(0,  1,  2, 'wedge_nose',   '#e2e8f0', 0),
-        b(-1, 1,  1, 'slope_45',     '#38bdf8', 0), b(1, 1,  1, 'slope_45',     '#38bdf8', 0),
-        b(-1, 1,  0, 'carbon_frame', '#1e293b'),    b(1, 1,  0, 'carbon_frame', '#1e293b'),
-        b(-1, 1, -1, 'cooler',       '#38bdf8'),    b(0, 1, -1, 'shield_gen',   '#06b6d4'), b(1, 1, -1, 'fuel_cell', '#84cc16'),
-        b(-1, 1, -2, 'jet_engine',   '#06b6d4', 0), b(1, 1, -2, 'jet_engine',   '#06b6d4', 0),
-        b(0,  2, -1, 'plasma',       '#38bdf8', 0),
-        b(-1, 2,  0, 'minigun',      '#475569', 0), b(1, 2,  0, 'plasma',       '#38bdf8', 0),
+        b(-2, 0,  2, 'maglev_wheel', 0), b(2, 0,  2, 'maglev_wheel', 0),
+        b(-2, 0, -2, 'maglev_wheel', 0), b(2, 0, -2, 'maglev_wheel', 0),
+        b(0,  0,  1, 'hover_pad',    0), b(0, 0, -1, 'hover_pad',    0),
+        b(0,  0,  0, 'gyro',         0),
+        b(-1, 0,  2, 'carbon_frame', 0), b(0, 0,  2, 'carbon_frame', 0), b(1, 0,  2, 'carbon_frame', 0),
+        b(-1, 0,  0, 'carbon_frame', 0), b(1, 0,  0, 'carbon_frame', 0),
+        b(-1, 0, -2, 'carbon_frame', 0), b(0, 0, -2, 'carbon_frame', 0), b(1, 0, -2, 'carbon_frame', 0),
+        b(0,  1,  0, 'core',         0),
+        b(0,  1,  1, 'neon_block',   0),
+        b(0,  1,  2, 'wedge_nose',   0),
+        b(-1, 1,  1, 'slope_45',     0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame', 0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-1, 1, -1, 'cooler',       0), b(0, 1, -1, 'shield_gen',   0), b(1, 1, -1, 'fuel_cell', 0),
+        b(-1, 1, -2, 'jet_engine',   0), b(1, 1, -2, 'jet_engine',   0),
+        b(0,  2, -1, 'plasma',       0),
+        b(-1, 2,  0, 'minigun',      0), b(1, 2,  0, 'plasma',       0),
       ],
     },
 
     jet: {
       id: 'jet', name: '猎隼电磁战机', role: 'jet', preferredRange: 52,
       blocks: [
-        b(0,  0,  2, 'landing_gear', '#1e293b'),
-        b(-1, 0, -1, 'landing_gear', '#1e293b'), b(1, 0, -1, 'landing_gear', '#1e293b'),
-        b(0,  1,  4, 'wedge_nose',        '#f97316', 0),
-        b(0,  1,  3, 'carbon_frame',      '#1e293b'),
-        b(0,  1,  2, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  1, 'core',              '#f59e0b'),
-        b(0,  1,  0, 'gyro',              '#06b6d4'),
-        b(0,  1, -1, 'fuel_cell',         '#84cc16'),
-        b(0,  1, -2, 'carbon_frame',      '#1e293b'),
-        b(0,  1, -3, 'jet_engine',        '#38bdf8', 0),
-        b(-1, 1,  1, 'slope_45',     '#e85d4a', 0), b(1, 1,  1, 'slope_45',     '#e85d4a', 0),
-        b(-1, 1,  0, 'carbon_frame', '#1e293b'),    b(1, 1,  0, 'carbon_frame', '#1e293b'),
-        b(-1, 1, -1, 'carbon_frame', '#1e293b'),    b(1, 1, -1, 'carbon_frame', '#1e293b'),
-        b(-1, 1, -2, 'carbon_frame', '#e85d4a'),    b(1, 1, -2, 'carbon_frame', '#e85d4a'),
-        b(-1, 1, -3, 'afterburner',  '#f97316', 0), b(1, 1, -3, 'afterburner',  '#f97316', 0),
-        b(-2, 1,  0, 'aero_wing', '#1e293b', 0), b(2, 1,  0, 'aero_wing', '#1e293b', 0),
-        b(-3, 1,  0, 'aero_wing', '#f97316', 0), b(3, 1,  0, 'aero_wing', '#f97316', 0),
-        b(-2, 1, -1, 'aero_wing', '#e85d4a', 0), b(2, 1, -1, 'aero_wing', '#e85d4a', 0),
-        b(-2, 1,  1, 'plasma',    '#38bdf8', 0), b(2, 1,  1, 'plasma',    '#38bdf8', 0),
-        b(0,  2,  0, 'cooler',    '#38bdf8'),
-        b(-1, 2, -2, 'tail_fin',  '#f97316', 0), b(1, 2, -2, 'tail_fin',  '#f97316', 0),
+        b(0,  0,  2, 'landing_gear', 0),
+        b(-1, 0, -1, 'landing_gear', 0), b(1, 0, -1, 'landing_gear', 0),
+        b(0,  1,  4, 'wedge_nose',        0),
+        b(0,  1,  3, 'carbon_frame',      0),
+        b(0,  1,  2, 'bulletproof_glass', 0),
+        b(0,  1,  1, 'core',              0),
+        b(0,  1,  0, 'gyro',              0),
+        b(0,  1, -1, 'fuel_cell',         0),
+        b(0,  1, -2, 'carbon_frame',      0),
+        b(0,  1, -3, 'jet_engine',        0),
+        b(-1, 1,  1, 'slope_45',     0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame', 0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-1, 1, -1, 'carbon_frame', 0), b(1, 1, -1, 'carbon_frame', 0),
+        b(-1, 1, -2, 'carbon_frame', 0), b(1, 1, -2, 'carbon_frame', 0),
+        b(-1, 1, -3, 'afterburner',  0), b(1, 1, -3, 'afterburner',  0),
+        b(-2, 1,  0, 'aero_wing', 0), b(2, 1,  0, 'aero_wing', 0),
+        b(-3, 1,  0, 'aero_wing', 0), b(3, 1,  0, 'aero_wing', 0),
+        b(-2, 1, -1, 'aero_wing', 0), b(2, 1, -1, 'aero_wing', 0),
+        b(-2, 1,  1, 'plasma',    0), b(2, 1,  1, 'plasma',    0),
+        b(0,  2,  0, 'cooler',    0),
+        b(-1, 2, -2, 'tail_fin',  0), b(1, 2, -2, 'tail_fin',  0),
       ],
     },
 
     heli: {
       id: 'heli', name: '毒蛇飞弹武直', role: 'heli', preferredRange: 40,
       blocks: [
-        b(-1, 0,  1, 'landing_gear', '#1e293b'), b(1, 0,  1, 'landing_gear', '#1e293b'),
-        b(-1, 0, -1, 'landing_gear', '#1e293b'), b(1, 0, -1, 'landing_gear', '#1e293b'),
-        b(0,  1,  2, 'sniper',            '#22d3ee', 0),
-        b(0,  1,  1, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  0, 'core',              '#f59e0b'),
-        b(-1, 1,  1, 'slope_45',          '#10b981', 0), b(1, 1,  1, 'slope_45',     '#10b981', 0),
-        b(-1, 1,  0, 'carbon_frame',      '#10b981'),    b(1, 1,  0, 'carbon_frame', '#10b981'),
-        b(-2, 1,  0, 'carbon_frame',      '#1e293b'),    b(2, 1,  0, 'carbon_frame', '#1e293b'),
-        b(0,  1, -1, 'gyro',              '#06b6d4'),
-        b(-1, 1, -1, 'jet_engine',        '#475569', 0), b(1, 1, -1, 'jet_engine',   '#475569', 0),
-        b(0,  1, -2, 'carbon_frame',      '#10b981'),
-        b(0,  1, -3, 'carbon_frame',      '#10b981'),
-        b(0,  1, -4, 'carbon_frame',      '#e2e8f0'),
-        b(0,  1, -5, 'tail_rotor',        '#1e293b', 0),
-        b(0,  2,  0, 'carbon_frame',      '#1e293b'),
-        b(0,  2,  1, 'cooler',            '#38bdf8'),
-        b(-2, 2,  0, 'rocket_pod',        '#fb7185', 0), b(2, 2, 0, 'minigun', '#475569', 0),
-        b(0,  2, -4, 'tail_fin',          '#10b981', 0),
-        b(0,  3,  0, 'heli_rotor',        '#1e293b', 0),
+        b(-1, 0,  1, 'landing_gear', 0), b(1, 0,  1, 'landing_gear', 0),
+        b(-1, 0, -1, 'landing_gear', 0), b(1, 0, -1, 'landing_gear', 0),
+        b(0,  1,  2, 'sniper',            0),
+        b(0,  1,  1, 'bulletproof_glass', 0),
+        b(0,  1,  0, 'core',              0),
+        b(-1, 1,  1, 'slope_45',          0), b(1, 1,  1, 'slope_45',     0),
+        b(-1, 1,  0, 'carbon_frame',      0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-2, 1,  0, 'carbon_frame',      0), b(2, 1,  0, 'carbon_frame', 0),
+        b(0,  1, -1, 'gyro',              0),
+        b(-1, 1, -1, 'jet_engine',        0), b(1, 1, -1, 'jet_engine',   0),
+        b(0,  1, -2, 'carbon_frame',      0),
+        b(0,  1, -3, 'carbon_frame',      0),
+        b(0,  1, -4, 'carbon_frame',      0),
+        b(0,  1, -5, 'tail_rotor',        0),
+        b(0,  2,  0, 'carbon_frame',      0),
+        b(0,  2,  1, 'cooler',            0),
+        b(-2, 2,  0, 'rocket_pod',        0), b(2, 2, 0, 'minigun', 0),
+        b(0,  2, -4, 'tail_fin',          0),
+        b(0,  3,  0, 'heli_rotor',        0),
       ],
     },
 
     racer: {
       id: 'racer', name: '霓虹超跑 GT-R', role: 'racer', preferredRange: 26,
       blocks: [
-        b(-2, 0,  2, 'race_wheel',   '#1e293b'), b(2, 0,  2, 'race_wheel',   '#1e293b'),
-        b(-2, 0, -2, 'race_wheel',   '#1e293b'), b(2, 0, -2, 'race_wheel',   '#1e293b'),
-        b(-1, 0,  2, 'carbon_frame', '#1e293b'), b(0, 0,  2, 'carbon_frame', '#1e293b'), b(1, 0,  2, 'carbon_frame', '#1e293b'),
-        b(0,  0,  1, 'wood_block',   '#ec4899'),
-        b(-1, 0,  0, 'carbon_frame', '#ec4899'), b(0, 0,  0, 'gyro',         '#06b6d4'), b(1, 0,  0, 'carbon_frame', '#ec4899'),
-        b(0,  0, -1, 'fuel_cell',    '#84cc16'),
-        b(-1, 0, -2, 'carbon_frame', '#1e293b'), b(0, 0, -2, 'carbon_frame', '#1e293b'), b(1, 0, -2, 'carbon_frame', '#1e293b'),
-        b(0,  1,  0, 'core',              '#f59e0b'),
-        b(0,  1,  1, 'bulletproof_glass', '#38bdf8'),
-        b(0,  1,  2, 'wedge_nose',        '#e2e8f0', 0),
-        b(0,  1,  3, 'bumper',            '#1e293b', 0),
-        b(-1, 1,  1, 'neon_block',        '#06b6d4'),    b(1, 1, 1, 'neon_block',  '#06b6d4'),
-        b(-1, 1,  0, 'carbon_frame',      '#ec4899'),    b(1, 1, 0, 'carbon_frame','#ec4899'),
-        b(-1, 1, -1, 'carbon_frame',      '#ec4899'),    b(0, 1, -1, 'cooler',     '#38bdf8'), b(1, 1, -1, 'carbon_frame', '#ec4899'),
-        b(-1, 1, -2, 'jet_engine',        '#06b6d4', 0), b(0, 1, -2, 'afterburner','#ec4899', 0), b(1, 1, -2, 'jet_engine', '#06b6d4', 0),
-        b(-1, 2, -2, 'carbon_frame', '#1e293b'),
-        b(0,  2, -2, 'aero_wing',    '#06b6d4', 0),
-        b(1,  2, -2, 'carbon_frame', '#1e293b'),
-        b(0,  2, -1, 'plasma',       '#38bdf8', 0),
+        b(-2, 0,  2, 'race_wheel',   0), b(2, 0,  2, 'race_wheel',   0),
+        b(-2, 0, -2, 'race_wheel',   0), b(2, 0, -2, 'race_wheel',   0),
+        b(-1, 0,  2, 'carbon_frame', 0), b(0, 0,  2, 'carbon_frame', 0), b(1, 0,  2, 'carbon_frame', 0),
+        b(0,  0,  1, 'wood_block',   0),
+        b(-1, 0,  0, 'carbon_frame', 0), b(0, 0,  0, 'gyro',         0), b(1, 0,  0, 'carbon_frame', 0),
+        b(0,  0, -1, 'fuel_cell',    0),
+        b(-1, 0, -2, 'carbon_frame', 0), b(0, 0, -2, 'carbon_frame', 0), b(1, 0, -2, 'carbon_frame', 0),
+        b(0,  1,  0, 'core',              0),
+        b(0,  1,  1, 'bulletproof_glass', 0),
+        b(0,  1,  2, 'wedge_nose',        0),
+        b(0,  1,  3, 'bumper',            0),
+        b(-1, 1,  1, 'neon_block',        0), b(1, 1,  1, 'neon_block',   0),
+        b(-1, 1,  0, 'carbon_frame',      0), b(1, 1,  0, 'carbon_frame', 0),
+        b(-1, 1, -1, 'carbon_frame',      0), b(0, 1, -1, 'cooler',       0), b(1, 1, -1, 'carbon_frame', 0),
+        b(-1, 1, -2, 'jet_engine',        0), b(0, 1, -2, 'afterburner',  0), b(1, 1, -2, 'jet_engine',   0),
+        b(-1, 2, -2, 'carbon_frame', 0),
+        b(0,  2, -2, 'aero_wing',    0),
+        b(1,  2, -2, 'carbon_frame', 0),
+        b(0,  2, -1, 'plasma',       0),
       ],
     },
 
     mech: {
       id: 'mech', name: '风暴护盾泰坦', role: 'mech', preferredRange: 36,
       blocks: [
-        b(-1, 0,  0, 'mech_leg', '#475569'), b(1, 0, 0, 'mech_leg', '#475569'),
-        b(-1, 1,  0, 'steel_block', '#1e293b'), b(0, 1, 0, 'steel_block', '#475569'), b(1, 1, 0, 'steel_block', '#1e293b'),
-        b(0,  1,  1, 'bumper',      '#eab308', 0),
-        b(0,  1, -1, 'gyro',        '#06b6d4'),
-        b(0,  2,  0, 'core',           '#f59e0b'),
-        b(0,  2,  1, 'reactive_armor', '#eab308'),
-        b(-1, 2,  0, 'steel_block',    '#1e293b'), b(1, 2, 0, 'steel_block', '#1e293b'),
-        b(-2, 2,  0, 'carbon_frame',   '#eab308'), b(2, 2, 0, 'carbon_frame','#eab308'),
-        b(-2, 2,  1, 'minigun',        '#475569', 0), b(2, 2, 1, 'plasma',   '#38bdf8', 0),
-        b(-1, 2, -1, 'jet_engine',     '#f97316', 0), b(0, 2, -1, 'shield_gen', '#06b6d4'), b(1, 2, -1, 'jet_engine', '#f97316', 0),
-        b(-2, 3,  0, 'mortar',         '#eab308', 0), b(2, 3, 0, 'rocket_pod', '#fb7185', 0),
-        b(-1, 3,  0, 'slope_inner',    '#1e293b', 3), b(1, 3, 0, 'slope_inner', '#1e293b', 1),
-        b(0,  3,  0, 'cooler',         '#38bdf8'),
-        b(0,  3, -1, 'gyro',           '#06b6d4'),
+        b(-1, 0,  0, 'mech_leg', 0), b(1, 0, 0, 'mech_leg', 0),
+        b(-1, 1,  0, 'steel_block', 0), b(0, 1, 0, 'steel_block', 0), b(1, 1, 0, 'steel_block', 0),
+        b(0,  1,  1, 'bumper',      0),
+        b(0,  1, -1, 'gyro',        0),
+        b(0,  2,  0, 'core',           0),
+        b(0,  2,  1, 'reactive_armor', 0),
+        b(-1, 2,  0, 'steel_block',    0), b(1, 2,  0, 'steel_block',  0),
+        b(-2, 2,  0, 'carbon_frame',   0), b(2, 2,  0, 'carbon_frame', 0),
+        b(-2, 2,  1, 'minigun',        0), b(2, 2,  1, 'plasma',       0),
+        b(-1, 2, -1, 'jet_engine',     0), b(0, 2, -1, 'shield_gen',   0), b(1, 2, -1, 'jet_engine', 0),
+        b(-2, 3,  0, 'mortar',         0), b(2, 3,  0, 'rocket_pod',   0),
+        b(-1, 3,  0, 'slope_inner',    3), b(1, 3,  0, 'slope_inner',  1),
+        b(0,  3,  0, 'cooler',         0),
+        b(0,  3, -1, 'gyro',           0),
       ],
     },
   };
@@ -830,25 +905,30 @@
 
   /* ===== Helper Utilities ===== */
 
+  function getPartDef(partId) {
+    return PART_TYPES[partId] || PART_TYPES.steel_block;
+  }
+
   function cloneBlocks(blocks) {
     if (!Array.isArray(blocks)) return [];
-    return blocks.map((bk) => ({
-      x: bk.x | 0,
-      y: bk.y | 0,
-      z: bk.z | 0,
-      t: bk.t,
-      c: bk.c || '#475569',
-      rot: ((bk.rot | 0) & 3),
-      flip: Boolean(bk.flip),
-    }));
+    return blocks.map((bk) => {
+      const def = getPartDef(bk.t);
+      const dir = normalizeDirSafe(bk);
+      return {
+        x: bk.x | 0,
+        y: bk.y | 0,
+        z: bk.z | 0,
+        t: bk.t,
+        c: (typeof bk.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bk.c)) ? bk.c : def.defaultColor,
+        dir,
+        rot: dir < 4 ? dir : 0,
+        flip: Boolean(bk.flip),
+      };
+    });
   }
 
   function blockKey(x, y, z) {
     return `${x},${y},${z}`;
-  }
-
-  function getPartDef(partId) {
-    return PART_TYPES[partId] || PART_TYPES.steel_block;
   }
 
   function getPartLevel(save, partId) {
@@ -914,7 +994,7 @@
     let driveWheelCount = 0, raceWheelCount = 0, monsterWheelCount = 0, landingGearCount = 0;
 
     let comX = 0, comY = 0, comZ = 0;
-    let cotX = 0, cotY = 0, cotZ = 0, thrustWeight = 0;
+    let horizCotY = 0, horizThrustW = 0;
     let maxCruiseThrust = 0, maxBoostThrust = 0, maxRotorLift = 0, maxHoverLift = 0;
 
     for (let i = 0; i < list.length; i++) {
@@ -962,11 +1042,11 @@
         jetCount++;
         maxCruiseThrust += def.jet.cruiseThrust;
         maxBoostThrust += def.jet.boostThrust;
-        const w = def.jet.cruiseThrust;
-        cotX += bk.x * w;
-        cotY += bk.y * w;
-        cotZ += bk.z * w;
-        thrustWeight += w;
+        const dir = normalizeDirSafe(bk);
+        if (dir < 4) {
+          horizCotY += bk.y * def.jet.cruiseThrust;
+          horizThrustW += def.jet.cruiseThrust;
+        }
       }
       if (def.rotor) {
         rotorCount++;
@@ -1054,8 +1134,8 @@
     if (Math.abs(comX) > 0.35) {
       warnings.push(`左右重心偏移 (X=${comX.toFixed(2)}m)：建议开启对称搭建平衡机身`);
     }
-    if (thrustWeight > 0) {
-      const avgCotY = cotY / thrustWeight;
+    if (horizThrustW > 0) {
+      const avgCotY = horizCotY / horizThrustW;
       if (Math.abs(avgCotY - comY) > 0.85) {
         warnings.push(`喷气推力心与质心高度偏差较大 (ΔY=${(avgCotY - comY).toFixed(2)}m)`);
       }
@@ -1091,11 +1171,11 @@
     };
   }
 
-  /* ===== Save / Load / XP / Missions ===== */
+  /* ===== Save / Load / v3->v4 Migration / XP / Missions ===== */
 
   function defaultSave() {
     return {
-      version: 3,
+      version: 4,
       coins: 800,
       gems: 60,
       xp: 0,
@@ -1126,7 +1206,7 @@
     };
   }
 
-  function sanitizeSlot(rawSlot, fallbackSlot) {
+  function sanitizeSlot(rawSlot, fallbackSlot, resetToIntrinsicColors) {
     if (!rawSlot || !Array.isArray(rawSlot.blocks) || rawSlot.blocks.length === 0) {
       return {
         id: fallbackSlot.id,
@@ -1152,10 +1232,16 @@
         hasCore = true;
       }
       seen.add(k);
+      const def = PART_TYPES[bk.t];
+      const dir = normalizeDirSafe(bk);
+      const color = (!resetToIntrinsicColors && typeof bk.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bk.c))
+        ? bk.c
+        : def.defaultColor;
       clean.push({
         x, y, z, t: bk.t,
-        c: (typeof bk.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bk.c)) ? bk.c : '#475569',
-        rot: ((bk.rot | 0) & 3),
+        c: color,
+        dir,
+        rot: dir < 4 ? dir : 0,
         flip: Boolean(bk.flip),
       });
     }
@@ -1179,8 +1265,14 @@
     const base = defaultSave();
     try {
       if (typeof localStorage === 'undefined') return base;
-      const raw = localStorage.getItem(SAVE_KEY);
+      let raw = localStorage.getItem(SAVE_KEY);
+      let migratedFromV3 = false;
+      if (!raw) {
+        raw = localStorage.getItem(LEGACY_SAVE_KEY);
+        if (raw) migratedFromV3 = true;
+      }
       if (!raw) return base;
+
       const p = JSON.parse(raw);
       if (!p || typeof p !== 'object') return base;
 
@@ -1201,7 +1293,7 @@
       }
 
       const slots = DEFAULT_SLOTS.map((tpl, idx) =>
-        sanitizeSlot(Array.isArray(p.slots) ? p.slots[idx] : null, tpl)
+        sanitizeSlot(Array.isArray(p.slots) ? p.slots[idx] : null, tpl, migratedFromV3)
       );
 
       const missions = MISSION_TEMPLATES.map((tpl) => {
@@ -1212,8 +1304,9 @@
 
       const activeSlot = Math.max(0, Math.min(slots.length - 1, (p.activeSlot | 0)));
 
-      return {
+      const result = {
         ...base,
+        version: 4,
         coins: Number.isFinite(p.coins) ? Math.max(0, Math.floor(p.coins)) : base.coins,
         gems: Number.isFinite(p.gems) ? Math.max(0, Math.floor(p.gems)) : base.gems,
         xp: Number.isFinite(p.xp) ? Math.max(0, Math.floor(p.xp)) : base.xp,
@@ -1229,6 +1322,9 @@
         muted: Boolean(p.muted),
         sandboxUnlocked: Boolean(p.sandboxUnlocked),
       };
+
+      if (migratedFromV3) persistSave(result);
+      return result;
     } catch {
       return base;
     }
@@ -1277,12 +1373,12 @@
     }
   }
 
-  /* ===== Blueprint JSON Export / Import ===== */
+  /* ===== Blueprint JSON Export / Import (v4 dir: 0..5 + legacy v3 rot compatibility) ===== */
 
   function exportBlueprint(slot) {
     if (!slot || !Array.isArray(slot.blocks)) return '{}';
     return JSON.stringify({
-      version: 3,
+      version: 4,
       name: slot.name || '自定义载具',
       desc: slot.desc || '',
       blocks: cloneBlocks(slot.blocks),
@@ -1308,6 +1404,7 @@
       return { ok: false, msg: `方块数量超过上限（最多 ${MAX_BLOCKS} 块）` };
     }
 
+    const isLegacyImport = !Array.isArray(parsed) && parsed && Number(parsed.version) > 0 && Number(parsed.version) < 4;
     const clean = [];
     const seen = new Set();
     let coreCount = 0;
@@ -1337,10 +1434,16 @@
       }
       seen.add(key);
       if (bk.t === 'core') coreCount++;
-      const color = (typeof bk.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bk.c)) ? bk.c : '#475569';
+      const def = PART_TYPES[bk.t];
+      const dir = normalizeDirSafe(bk);
+      const color = (!isLegacyImport && typeof bk.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bk.c))
+        ? bk.c
+        : def.defaultColor;
       clean.push({
-        x, y, z, t: bk.t, c: color,
-        rot: ((Number(bk.rot) | 0) & 3),
+        x, y, z, t: bk.t,
+        c: color,
+        dir,
+        rot: dir < 4 ? dir : 0,
         flip: Boolean(bk.flip),
       });
     }

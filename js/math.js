@@ -632,6 +632,61 @@
     };
   }
 
+  var DIR_ORDER_UI = [0, 2, 1, 3, 4, 5];
+  var DIR_LABELS = ['朝前 (+Z)', '朝左 (+X)', '朝后 (-Z)', '朝右 (-X)', '朝上 (+Y)', '朝下 (-Y)'];
+  var DIR_SHORT = ['前', '左', '后', '右', '上', '下'];
+  var DIR_NEXT_6 = [2, 3, 1, 4, 5, 0];
+  var DIR_MIRROR_X = [0, 3, 2, 1, 4, 5];
+  var SQRT1_2 = Math.SQRT1_2;
+
+  function normalizeDir(blockOrDir) {
+    if (blockOrDir !== null && blockOrDir !== undefined) {
+      if (typeof blockOrDir === 'object') {
+        if (typeof blockOrDir.dir === 'number' && isFinite(blockOrDir.dir)) {
+          var bd = blockOrDir.dir | 0;
+          return (bd >= 0 && bd <= 5) ? bd : ((bd % 6) + 6) % 6;
+        }
+        if (typeof blockOrDir.rot === 'number' && isFinite(blockOrDir.rot)) {
+          return ((blockOrDir.rot | 0) % 4 + 4) % 4;
+        }
+        return 0;
+      }
+      if (typeof blockOrDir === 'number' && isFinite(blockOrDir)) {
+        var d = blockOrDir | 0;
+        return (d >= 0 && d <= 5) ? d : ((d % 6) + 6) % 6;
+      }
+    }
+    return 0;
+  }
+
+  function dirToVecLocal(dir) {
+    var d = normalizeDir(dir);
+    if (d === 1) return [1, 0, 0];
+    if (d === 2) return [0, 0, -1];
+    if (d === 3) return [-1, 0, 0];
+    if (d === 4) return [0, 1, 0];
+    if (d === 5) return [0, -1, 0];
+    return [0, 0, 1];
+  }
+
+  function dirToQuatLocal(dir) {
+    var d = normalizeDir(dir);
+    if (d === 1) return [0, SQRT1_2, 0, SQRT1_2];   // +90 deg around +Y (+Z -> +X)
+    if (d === 2) return [0, 1, 0, 0];               // 180 deg around +Y (+Z -> -Z)
+    if (d === 3) return [0, -SQRT1_2, 0, SQRT1_2];  // -90 deg around +Y (+Z -> -X)
+    if (d === 4) return [-SQRT1_2, 0, 0, SQRT1_2];  // -90 deg around +X (+Z -> +Y)
+    if (d === 5) return [SQRT1_2, 0, 0, SQRT1_2];   // +90 deg around +X (+Z -> -Y)
+    return [0, 0, 0, 1];
+  }
+
+  function cycleDir6(dir) {
+    return DIR_NEXT_6[normalizeDir(dir)];
+  }
+
+  function mirrorDirX(dir) {
+    return DIR_MIRROR_X[normalizeDir(dir)];
+  }
+
   global.BC_MATH = {
     clamp: clamp,
     lerp: lerp,
@@ -639,6 +694,14 @@
     lerpAngle: lerpAngle,
     rotY90: rotY90,
     rotToDirLocal: rotToDirLocal,
+    DIR_ORDER_UI: DIR_ORDER_UI,
+    DIR_LABELS: DIR_LABELS,
+    DIR_SHORT: DIR_SHORT,
+    normalizeDir: normalizeDir,
+    dirToVecLocal: dirToVecLocal,
+    dirToQuatLocal: dirToQuatLocal,
+    cycleDir6: cycleDir6,
+    mirrorDirX: mirrorDirX,
     Vec3: Vec3,
     Quat: Quat,
     Mat4: Mat4,

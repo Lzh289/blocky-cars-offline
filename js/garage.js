@@ -1,8 +1,8 @@
-/* Blocky Cars Offline v3.0 — 3D Garage Workshop & Lobby Showcase:
- * 6 slots, X-axis symmetry (with smart rot mirroring), R 90° rotation, F vertical flip,
- * eyedropper pick tool, undo/redo, JSON blueprint I/O,
- * real-time 3D CoM (amber) / CoT (cyan arrow) / CoL (emerald arrow) physics indicators,
- * and animated 3D Lobby Showcase turntable.
+/* Blocky Cars Offline v4.0 — 3D Garage Workshop & Lobby Showcase:
+ * 3-tool streamlined workflow ('place' | 'rotate' | 'remove' — custom painting removed),
+ * real 3D mesh translucent ghost preview before placement (cached with proper GPU disposal),
+ * click-to-cycle 6-direction rotation on newly focused blocks (前->后->左->右->上->下 + X-mirror sync),
+ * direct 6-way orientation API, textured hangar turntable, X-Ray CoM/CoT/CoL indicators, and Lobby Showcase.
  */
 (function (global) {
   'use strict';
@@ -13,13 +13,36 @@
     }
   }
 
-  /* Mirror a block's yaw rotation across the X = 0 symmetry plane:
-   * rot 0 (+Z) -> 0, rot 2 (-Z) -> 2, rot 1 (+X left) <-> rot 3 (-X right) */
-  function mirrorRot(rot) {
-    const r = (rot | 0) & 3;
-    if (r === 1) return 3;
-    if (r === 3) return 1;
-    return r;
+  function getDirHelpers() {
+    const M = global.BC_MATH || {};
+    const DIR_LABELS = M.DIR_LABELS || ['朝前 (+Z)', '朝左 (+X)', '朝后 (-Z)', '朝右 (-X)', '朝上 (+Y)', '朝下 (-Y)'];
+    const DIR_SHORT = M.DIR_SHORT || ['前', '左', '后', '右', '上', '下'];
+    const normalizeDir = (typeof M.normalizeDir === 'function')
+      ? M.normalizeDir
+      : function (v) {
+          let raw = (v && typeof v === 'object') ? (v.dir !== undefined ? v.dir : (v.rot || 0)) : (v || 0);
+          const n = Math.floor(Number(raw) || 0);
+          return (n >= 0 && n <= 5) ? n : (((n % 4) + 4) % 4);
+        };
+    const dirToVecLocal = (typeof M.dirToVecLocal === 'function')
+      ? M.dirToVecLocal
+      : function (d) {
+          const tbl = [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0], [0, 1, 0], [0, -1, 0]];
+          return tbl[normalizeDir(d)].slice();
+        };
+    const cycleDir6 = (typeof M.cycleDir6 === 'function')
+      ? M.cycleDir6
+      : function (d) {
+          const NEXT = [2, 3, 1, 4, 5, 0];
+          return NEXT[normalizeDir(d)];
+        };
+    const mirrorDirX = (typeof M.mirrorDirX === 'function')
+      ? M.mirrorDirX
+      : function (d) {
+          const MIR = [0, 3, 2, 1, 4, 5];
+          return MIR[normalizeDir(d)];
+        };
+    return { DIR_LABELS, DIR_SHORT, normalizeDir, dirToVecLocal, cycleDir6, mirrorDirX };
   }
 
   class GarageEditor {
@@ -28,13 +51,13 @@
       this.save = save;
       this.cb = callbacks || {};
 
-      this.tool = 'place'; // 'place' | 'paint' | 'pick' | 'delete'
+      this.tool = 'place'; // 'place' | 'rotate' | 'remove'
       this.category = 'armor';
       this.selectedPart = 'steel_block';
-      this.selectedColor = '#3b82f6';
       this.mirrorX = true;
-      this.blockRot = 0;
-      this.blockFlip = false;
+      this.blockDir = 0; // 0..5 (0:+Z前, 1:+X左, 2:-Z后, 3:-X右, 4:+Y上, 5:-Y下)
+      this.focusedBlockKey = null;
+      this.shiftHeld = false;
       this.showIndicators = true;
 
       this.yaw = 0.70;
@@ -51,6 +74,10 @@
       this.analysis = null;
       this.stats = null;
       this.platformMesh = null;
+
+      // Cached real 3D mesh preview for pre-placement ghost (zero per-frame VBO churn)
+      this._previewKey = '';
+      this._previewVisuals = null;
 
       this.dragging = false;
       this.dragMoved = false;
@@ -72,34 +99,58 @@
       return this.currentSlot.blocks;
     }
 
+    /* Backward-compatible read-only alias */
+    get blockRot() {
+      return this.blockDir < 4 ? this.blockDir : 0;
+    }
+
+    _disposePreviewVisuals() {
+      if (this._previewVisuals && typeof this._previewVisuals.dispose === 'function') {
+        this._previewVisuals.dispose(this.renderer);
+      }
+      this._previewVisuals = null;
+      this._previewKey = '';
+    }
+
     _buildPlatform() {
       const R = global.BC_RENDERER;
       const mb = new R.MeshBuilder();
       const hex = R.hexToRgb;
+      const TEX = (global.BC_TEXTURES && global.BC_TEXTURES.TEX) ? global.BC_TEXTURES.TEX : {
+        NONE: -1, STEEL: 0, CARBON: 3, HAZARD: 4, ASPHALT: 10, URBAN_WALL: 11, STONE_BRICK: 14,
+      };
+      const setTex = (id) => { if (typeof mb.setTex === 'function') mb.setTex(id); };
 
-      // Hangar floor
-      mb.quad([-80, -0.64, -80], [-80, -0.64, 80], [80, -0.64, 80], [80, -0.64, -80], [0, 1, 0], hex('#0f172a'), [16, 16]);
-      // Turntable steel base matching X in [-5, 5] (11m), Z in [-6, 6] (13m)
-      mb.box(0, -0.56, 0, 13.0, 0.20, 15.0, hex('#1e293b'), 0, [13, 15]);
-      // Perimeter accent trim bars
-      mb.box(0, -0.49,  7.45, 13.0, 0.08, 0.16, hex('#f59e0b'), 0.65);
-      mb.box(0, -0.49, -7.45, 13.0, 0.08, 0.16, hex('#38bdf8'), 0.55);
-      mb.box(-6.45, -0.49, 0, 0.16, 0.08, 15.0, hex('#334155'), 0.15);
-      mb.box( 6.45, -0.49, 0, 0.16, 0.08, 15.0, hex('#334155'), 0.15);
+      // Textured asphalt hangar floor (bright soft daylight-studio neutral tone)
+      setTex(TEX.ASPHALT);
+      mb.quad([-88, -0.64, -88], [-88, -0.64, 88], [88, -0.64, 88], [88, -0.64, -88], [0, 1, 0], hex('#9aa8b8'), [28, 28]);
 
-      const cA = hex('#334155');
-      const cB = hex('#273449');
-      const cAxis = hex('#475569');
-      const cOrigin = hex('#f59e0b');
+      // Raised steel turntable slab matching X in [-5, 5] (11m), Z in [-6, 6] (13m)
+      setTex(TEX.STEEL);
+      mb.box(0, -0.57, 0, 13.0, 0.18, 15.0, hex('#cbd5e1'), 0, [13, 15]);
+
+      // Industrial yellow-black HAZARD warning trim rails around turntable perimeter
+      setTex(TEX.HAZARD);
+      mb.box(0, -0.49,  7.48, 13.4, 0.10, 0.42, hex('#f8fafc'), 0.12, [13, 1]);
+      mb.box(0, -0.49, -7.48, 13.4, 0.10, 0.42, hex('#f8fafc'), 0.12, [13, 1]);
+      mb.box(-6.52, -0.49, 0, 0.42, 0.10, 14.56, hex('#f8fafc'), 0.12, [1, 14]);
+      mb.box( 6.52, -0.49, 0, 0.42, 0.10, 14.56, hex('#f8fafc'), 0.12, [1, 14]);
+
+      // Carbon-fiber textured 11x13 voxel build grid with subtle contrast & mirror axis strip
+      const cA = hex('#b8c4d4');
+      const cB = hex('#95a3b6');
+      const cAxis = hex('#bae6fd');
+      const cOrigin = hex('#fde68a');
       const GL = global.BC_DATA.GRID_LIMIT;
 
+      setTex(TEX.CARBON);
       for (let x = GL.minX; x <= GL.maxX; x++) {
         for (let z = GL.minZ; z <= GL.maxZ; z++) {
           const isOrigin = (x === 0 && z === 0);
           const isMirrorAxis = (x === 0);
           const even = ((x + z) & 1) === 0;
           const col = isOrigin ? cOrigin : (isMirrorAxis ? cAxis : (even ? cA : cB));
-          const emit = isOrigin ? 0.45 : (isMirrorAxis ? 0.12 : 0);
+          const emit = isOrigin ? 0.35 : (isMirrorAxis ? 0.10 : 0);
           mb.quad(
             [x - 0.48, -0.49, z - 0.48],
             [x - 0.48, -0.49, z + 0.48],
@@ -110,45 +161,57 @@
         }
       }
 
-      // Forward (+Z) glowing chevron indicator at front edge
-      mb.box(0, -0.47, 6.80, 1.9, 0.06, 0.36, cOrigin, 0.78);
-      mb.box(0, -0.47, 7.16, 0.95, 0.06, 0.32, cOrigin, 0.85);
+      // Forward (+Z) bright glowing directional chevron on the front lip
+      setTex(TEX.NONE);
+      mb.box(0, -0.46, 6.72, 2.0, 0.06, 0.34, hex('#f59e0b'), 0.85);
+      mb.box(0, -0.46, 7.06, 1.0, 0.06, 0.30, hex('#fbbf24'), 0.90);
 
-      // Industrial hangar columns & overhead light rails
-      const pillar = hex('#172033');
-      mb.box(-19, 5.0, -19, 3.2, 11.2, 3.2, pillar);
-      mb.box( 19, 5.0, -19, 3.2, 11.2, 3.2, pillar);
-      mb.box(-19, 5.0,  19, 3.2, 11.2, 3.2, pillar);
-      mb.box( 19, 5.0,  19, 3.2, 11.2, 3.2, pillar);
-      mb.box(0, 9.2, -20, 34, 0.42, 0.42, hex('#38bdf8'), 0.85);
-      mb.box(0, 9.2,  20, 34, 0.42, 0.42, hex('#f59e0b'), 0.85);
-      mb.box(-20, 9.2, 0, 0.42, 0.42, 34, hex('#06b6d4'), 0.65);
-      mb.box( 20, 9.2, 0, 0.42, 0.42, 34, hex('#06b6d4'), 0.65);
+      // Sunlit hangar structural pillars (textured stone/urban wall) & overhead light beams
+      setTex(TEX.URBAN_WALL);
+      const pillar = hex('#b0becf');
+      mb.box(-20, 5.2, -20, 3.2, 11.6, 3.2, pillar, 0, [2, 6]);
+      mb.box( 20, 5.2, -20, 3.2, 11.6, 3.2, pillar, 0, [2, 6]);
+      mb.box(-20, 5.2,  20, 3.2, 11.6, 3.2, pillar, 0, [2, 6]);
+      mb.box( 20, 5.2,  20, 3.2, 11.6, 3.2, pillar, 0, [2, 6]);
+
+      setTex(TEX.STONE_BRICK);
+      mb.box(-20, 0.1, -20, 4.0, 1.4, 4.0, hex('#cbd5e1'), 0, [2, 1]);
+      mb.box( 20, 0.1, -20, 4.0, 1.4, 4.0, hex('#cbd5e1'), 0, [2, 1]);
+      mb.box(-20, 0.1,  20, 4.0, 1.4, 4.0, hex('#cbd5e1'), 0, [2, 1]);
+      mb.box( 20, 0.1,  20, 4.0, 1.4, 4.0, hex('#cbd5e1'), 0, [2, 1]);
+
+      setTex(TEX.NONE);
+      mb.box(0, 9.6, -21, 36, 0.42, 0.42, hex('#7dd3fc'), 0.88);
+      mb.box(0, 9.6,  21, 36, 0.42, 0.42, hex('#fde68a'), 0.88);
+      mb.box(-21, 9.6, 0, 0.42, 0.42, 36, hex('#e0f2fe'), 0.72);
+      mb.box( 21, 9.6, 0, 0.42, 0.42, 36, hex('#e0f2fe'), 0.72);
 
       this.platformMesh = mb.build(this.renderer.gl);
     }
 
     onEnterWorkshop(isLobby) {
       const lobby = Boolean(isLobby);
+      // Soft bright daylight-hangar atmosphere so pixel-art textures pop cleanly
       this.renderer.setTheme(lobby ? {
-        sky: [0.10, 0.16, 0.28],
-        fog: [0.09, 0.14, 0.24],
-        sun: [1.10, 0.98, 0.88],
-        sunDir: [0.55, 0.84, 0.46],
-        ground: [0.22, 0.28, 0.38],
-        fogStart: 32,
-        fogEnd: 96,
+        sky: [0.34, 0.56, 0.82],
+        fog: [0.32, 0.48, 0.68],
+        sun: [1.12, 1.04, 0.94],
+        sunDir: [0.54, 0.85, 0.48],
+        ground: [0.36, 0.42, 0.52],
+        fogStart: 36,
+        fogEnd: 112,
       } : {
-        sky: [0.09, 0.14, 0.22],
-        fog: [0.08, 0.12, 0.20],
-        sun: [1.08, 0.98, 0.88],
-        sunDir: [0.52, 0.85, 0.44],
-        ground: [0.24, 0.29, 0.39],
-        fogStart: 30,
-        fogEnd: 92,
+        sky: [0.22, 0.35, 0.52],
+        fog: [0.20, 0.30, 0.44],
+        sun: [1.10, 1.04, 0.96],
+        sunDir: [0.52, 0.86, 0.46],
+        ground: [0.34, 0.40, 0.50],
+        fogStart: 34,
+        fogEnd: 105,
       });
       this.rebuildVisuals();
       this._emitUpdate();
+      this._notifyFocus();
     }
 
     _computeAnalysis() {
@@ -249,6 +312,12 @@
       if (this.cb && typeof this.cb.onSelectChange === 'function') this.cb.onSelectChange();
     }
 
+    _notifyFocus() {
+      if (this.cb && typeof this.cb.onFocusChange === 'function') {
+        this.cb.onFocusChange(this.getFocusedBlockInfo());
+      }
+    }
+
     _emitUpdate() {
       global.BC_DATA.persistSave(this.save);
       this.analysis = this._computeAnalysis();
@@ -258,14 +327,120 @@
       }
     }
 
+    /* ===== Focus & 6-Direction Orientation API ===== */
+
+    _getFocusedBlockIndex() {
+      if (!this.focusedBlockKey) return -1;
+      const data = global.BC_DATA;
+      const blocks = this.blueprint;
+      for (let i = 0; i < blocks.length; i++) {
+        const bk = blocks[i];
+        if (bk && bk.t !== 'core' && data.blockKey(bk.x, bk.y, bk.z) === this.focusedBlockKey) {
+          return i;
+        }
+      }
+      this.focusedBlockKey = null;
+      return -1;
+    }
+
+    getFocusedBlockInfo() {
+      const H = getDirHelpers();
+      const data = global.BC_DATA;
+      const idx = this._getFocusedBlockIndex();
+      if (idx < 0) return null;
+
+      const bk = this.blueprint[idx];
+      const def = data.getPartDef(bk.t);
+      const dir = H.normalizeDir(bk);
+      const isMirrorPaired = Boolean(
+        this.mirrorX && bk.x !== 0 &&
+        this.blueprint.some((o, i) => i !== idx && o.x === -bk.x && o.y === bk.y && o.z === bk.z && o.t !== 'core')
+      );
+      return {
+        key: this.focusedBlockKey,
+        blockIndex: idx,
+        partId: bk.t,
+        partName: def.name,
+        dir,
+        dirLabel: H.DIR_LABELS[dir],
+        dirShort: H.DIR_SHORT[dir],
+        isMirrorPaired,
+        isDefaultPlacement: false,
+      };
+    }
+
+    setFocusedBlockDir(dir) {
+      const H = getDirHelpers();
+      const data = global.BC_DATA;
+      const newDir = H.normalizeDir(dir);
+      this.blockDir = newDir;
+
+      const idx = this._getFocusedBlockIndex();
+      if (idx >= 0) {
+        const blocks = this.blueprint;
+        const bk = blocks[idx];
+        const prevDir = H.normalizeDir(bk);
+        const def = data.getPartDef(bk.t);
+
+        if (prevDir !== newDir) {
+          this._pushUndo();
+          bk.dir = newDir;
+          bk.rot = newDir < 4 ? newDir : 0;
+
+          if (this.mirrorX && bk.x !== 0) {
+            const mIdx = blocks.findIndex(
+              (o, i) => i !== idx && o.x === -bk.x && o.y === bk.y && o.z === bk.z && o.t !== 'core'
+            );
+            if (mIdx >= 0) {
+              const mDir = H.mirrorDirX(newDir);
+              blocks[mIdx].dir = mDir;
+              blocks[mIdx].rot = mDir < 4 ? mDir : 0;
+            }
+          }
+
+          this.rebuildVisuals();
+          this._emitUpdate();
+        }
+        playSfx('click');
+        this._feedback(`【${def.name}】已旋转为：${H.DIR_LABELS[newDir]}`);
+      } else {
+        playSfx('click');
+        this._feedback(`预设放置朝向：${H.DIR_LABELS[newDir]}`);
+      }
+
+      this._updateHover();
+      this._notifyFocus();
+      this._notifySelect();
+    }
+
+    cycleFocusedBlockDir() {
+      const H = getDirHelpers();
+      const idx = this._getFocusedBlockIndex();
+      const curDir = idx >= 0 ? H.normalizeDir(this.blueprint[idx]) : H.normalizeDir(this.blockDir);
+      const nextDir = H.cycleDir6(curDir);
+      this.setFocusedBlockDir(nextDir);
+    }
+
+    setShiftHeld(held) {
+      const next = Boolean(held);
+      if (this.shiftHeld === next) return;
+      this.shiftHeld = next;
+      this._updateHover();
+    }
+
+    /* ===== Slot / Blueprint / Tool Management ===== */
+
     selectSlot(index) {
       if (index < 0 || index >= this.save.slots.length) return;
       this.save.activeSlot = index;
       this.undoStack = [];
       this.redoStack = [];
+      this.focusedBlockKey = null;
+      this._disposePreviewVisuals();
       this.rebuildVisuals();
       this._emitUpdate();
       this._notifySelect();
+      this._notifyFocus();
       playSfx('click');
       this._feedback(`已切换至车位 ${index + 1}：${this.currentSlot.name}`);
     }
@@ -287,20 +462,27 @@
       this.currentSlot.blocks = data.cloneBlocks(tpl.blocks);
       this.currentSlot.name = tpl.name;
       this.currentSlot.desc = tpl.desc || '';
+      this.focusedBlockKey = null;
       this.rebuildVisuals();
       this._emitUpdate();
+      this._notifyFocus();
       playSfx('place');
       this._feedback(`已恢复车位默认预设：${tpl.name}`);
     }
 
     clearToCore() {
+      const data = global.BC_DATA;
+      const coreDef = data.getPartDef('core');
+      const steelDef = data.getPartDef('steel_block');
       this._pushUndo();
       this.currentSlot.blocks = [
-        { x: 0, y: 1, z: 0, t: 'core', c: '#f59e0b', rot: 0, flip: false },
-        { x: 0, y: 0, z: 0, t: 'steel_block', c: '#475569', rot: 0, flip: false },
+        { x: 0, y: 1, z: 0, t: 'core', c: coreDef.defaultColor, dir: 0, rot: 0, flip: false },
+        { x: 0, y: 0, z: 0, t: 'steel_block', c: steelDef.defaultColor, dir: 0, rot: 0, flip: false },
       ];
+      this.focusedBlockKey = null;
       this.rebuildVisuals();
       this._emitUpdate();
+      this._notifyFocus();
       playSfx('remove');
       this._feedback('已清空为核心底盘，点击方块表面自由拼装');
     }
@@ -318,8 +500,11 @@
       }
       this.redoStack.push(global.BC_DATA.cloneBlocks(this.blueprint));
       this.currentSlot.blocks = this.undoStack.pop();
+      this._getFocusedBlockIndex(); // auto-clears stale focus
       this.rebuildVisuals();
       this._emitUpdate();
+      this._updateHover();
+      this._notifyFocus();
       playSfx('click');
       this._feedback('已撤销上一步操作');
     }
@@ -331,18 +516,24 @@
       }
       this.undoStack.push(global.BC_DATA.cloneBlocks(this.blueprint));
       this.currentSlot.blocks = this.redoStack.pop();
+      this._getFocusedBlockIndex();
       this.rebuildVisuals();
       this._emitUpdate();
+      this._updateHover();
+      this._notifyFocus();
       playSfx('click');
       this._feedback('已重做操作');
     }
 
     setTool(tool) {
-      if (!['place', 'paint', 'pick', 'delete'].includes(tool)) return;
-      this.tool = tool;
+      const normalized = (tool === 'delete') ? 'remove' : tool;
+      if (!['place', 'rotate', 'remove'].includes(normalized)) return;
+      this.tool = normalized;
+      if (normalized !== 'place') this._disposePreviewVisuals();
       playSfx('click');
       this._updateHover();
       this._notifySelect();
+      this._notifyFocus();
     }
 
     setCategory(catId) {
@@ -364,37 +555,24 @@
       this.selectedPart = partId;
       this.category = def.cat;
       this.tool = 'place';
+      this.focusedBlockKey = null;
+      this._disposePreviewVisuals();
       this._updateHover();
       this._notifySelect();
-    }
-
-    setColor(hex) {
-      if (typeof hex !== 'string') return;
-      this.selectedColor = hex;
-      playSfx('click');
-      this._notifySelect();
+      this._notifyFocus();
     }
 
     toggleMirror() {
       this.mirrorX = !this.mirrorX;
+      this._disposePreviewVisuals();
       playSfx('click');
-      this._feedback(this.mirrorX ? '已开启 X 轴左右对称搭建' : '已关闭左右对称搭建');
+      this._feedback(this.mirrorX ? '已开启 X 轴左右对称搭建与镜像旋转' : '已关闭左右对称搭建');
       this._notifySelect();
+      this._notifyFocus();
     }
 
     rotateBlock() {
-      this.blockRot = (this.blockRot + 1) % 4;
-      playSfx('click');
-      const dirLabels = ['前 (+Z)', '左 (+X)', '后 (-Z)', '右 (-X)'];
-      this._feedback(`部件朝向：${this.blockRot * 90}° (${dirLabels[this.blockRot]})`);
-      this._notifySelect();
-    }
-
-    flipBlock() {
-      this.blockFlip = !this.blockFlip;
-      playSfx('click');
-      this._feedback(this.blockFlip ? '已开启部件上下翻转 (倒置)' : '已恢复部件正向放置');
-      this._notifySelect();
+      this.cycleFocusedBlockDir();
     }
 
     toggleIndicators() {
@@ -418,8 +596,11 @@
       this.currentSlot.name = res.slot.name;
       this.currentSlot.desc = res.slot.desc;
       this.currentSlot.blocks = res.slot.blocks;
+      this.focusedBlockKey = null;
+      this._disposePreviewVisuals();
       this.rebuildVisuals();
       this._emitUpdate();
+      this._notifyFocus();
       playSfx('place');
       const msg = `成功导入蓝图【${res.slot.name}】（共 ${res.slot.blocks.length} 块）`;
       this._feedback(msg);
@@ -428,7 +609,8 @@
 
     /* ===== Pointer & Camera Input ===== */
 
-    handlePointerDown(x, y, button) {
+    handlePointerDown(x, y, button, shiftKey) {
+      if (typeof shiftKey === 'boolean') this.shiftHeld = shiftKey;
       this.dragging = true;
       this.dragMoved = false;
       this.dragButton = button || 0;
@@ -438,7 +620,8 @@
       this.pointerY = y;
     }
 
-    handlePointerMove(x, y) {
+    handlePointerMove(x, y, shiftKey) {
+      if (typeof shiftKey === 'boolean') this.shiftHeld = shiftKey;
       this.pointerX = x;
       this.pointerY = y;
       if (this.dragging) {
@@ -456,7 +639,8 @@
       }
     }
 
-    handlePointerUp(x, y, button) {
+    handlePointerUp(x, y, button, shiftKey) {
+      if (typeof shiftKey === 'boolean') this.shiftHeld = shiftKey;
       if (!this.dragging) return;
       this.dragging = false;
       this.pointerX = x;
@@ -466,14 +650,16 @@
         this._updateHover();
         if (btn === 2) {
           this._deleteHovered();
-        } else if (btn === 1 || this.tool === 'pick') {
-          this._pickHovered();
-        } else if (this.tool === 'delete') {
-          this._deleteHovered();
-        } else if (this.tool === 'paint') {
-          this._paintHovered();
-        } else {
-          this._placeHovered();
+        } else if (btn === 0 && this.hover) {
+          if (this.hover.action === 'rotate_focused') {
+            this.cycleFocusedBlockDir();
+          } else if (this.hover.action === 'rotate') {
+            this._rotateHovered();
+          } else if (this.hover.action === 'remove') {
+            this._deleteHovered();
+          } else if (this.hover.action === 'place') {
+            this._placeHovered();
+          }
         }
       }
     }
@@ -489,9 +675,29 @@
              z >= GL.minZ && z <= GL.maxZ;
     }
 
+    _validatePlacement(x, y, z) {
+      const data = global.BC_DATA;
+      if (!this._inBounds(x, y, z)) return { valid: false, reason: '超出建造网格边界' };
+      const blocks = this.blueprint;
+      if (blocks.length >= data.MAX_BLOCKS) {
+        return { valid: false, reason: `单台载具最多安装 ${data.MAX_BLOCKS} 个方块` };
+      }
+      const targetKey = data.blockKey(x, y, z);
+      const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+      const occupied = new Set();
+      for (let i = 0; i < blocks.length; i++) {
+        occupied.add(data.blockKey(blocks[i].x, blocks[i].y, blocks[i].z));
+      }
+      if (occupied.has(targetKey)) return { valid: false, reason: '该网格位置已被占用' };
+      const adj = dirs.some(([dx, dy, dz]) => occupied.has(data.blockKey(x + dx, y + dy, z + dz)));
+      if (!adj) return { valid: false, reason: '新方块必须与核心驾驶舱相连（禁止悬空）' };
+      return { valid: true };
+    }
+
     _updateHover() {
       const ray = this.renderer.screenToRay(this.pointerX, this.pointerY);
       const blocks = this.blueprint;
+      const data = global.BC_DATA;
       let bestT = Infinity, bestIdx = -1, bestNormal = null;
 
       for (let i = 0; i < blocks.length; i++) {
@@ -508,41 +714,71 @@
         }
       }
 
-      if (bestIdx >= 0) {
-        const bk = blocks[bestIdx];
-        if (this.tool === 'place') {
+      if (this.tool === 'place') {
+        if (bestIdx >= 0) {
+          const bk = blocks[bestIdx];
+          const bkKey = data.blockKey(bk.x, bk.y, bk.z);
+          // Hovering newly focused non-core block without Shift -> click rotates in place!
+          if (this.focusedBlockKey && bkKey === this.focusedBlockKey && bk.t !== 'core' && !this.shiftHeld) {
+            this.hover = {
+              action: 'rotate_focused',
+              x: bk.x, y: bk.y, z: bk.z,
+              hitIdx: bestIdx,
+              valid: true,
+            };
+            return;
+          }
+          const nx = bk.x + Math.round(bestNormal[0]);
+          const ny = bk.y + Math.round(bestNormal[1]);
+          const nz = bk.z + Math.round(bestNormal[2]);
+          const check = this._validatePlacement(nx, ny, nz);
           this.hover = {
-            mode: 'place',
-            x: bk.x + Math.round(bestNormal[0]),
-            y: bk.y + Math.round(bestNormal[1]),
-            z: bk.z + Math.round(bestNormal[2]),
+            action: 'place',
+            x: nx, y: ny, z: nz,
             hitIdx: bestIdx,
+            valid: check.valid,
+            reason: check.reason || '',
           };
-        } else {
-          this.hover = {
-            mode: this.tool,
-            x: bk.x, y: bk.y, z: bk.z,
-            hitIdx: bestIdx,
-          };
+          return;
         }
+
+        const pl = this.renderer.intersectPlaneY(ray, -0.49);
+        if (pl) {
+          const tx = Math.round(pl[0]);
+          const tz = Math.round(pl[2]);
+          if (this._inBounds(tx, 0, tz)) {
+            const check = this._validatePlacement(tx, 0, tz);
+            this.hover = {
+              action: 'place',
+              x: tx, y: 0, z: tz,
+              hitIdx: -1,
+              valid: check.valid,
+              reason: check.reason || '',
+            };
+            return;
+          }
+        }
+        this.hover = null;
         return;
       }
 
-      const pl = this.renderer.intersectPlaneY(ray, -0.49);
-      if (pl && this.tool === 'place') {
-        const tx = Math.round(pl[0]);
-        const tz = Math.round(pl[2]);
-        if (this._inBounds(tx, 0, tz)) {
-          this.hover = { mode: 'place', x: tx, y: 0, z: tz, hitIdx: -1 };
-          return;
-        }
+      if (bestIdx >= 0) {
+        const bk = blocks[bestIdx];
+        this.hover = {
+          action: this.tool, // 'rotate' | 'remove'
+          x: bk.x, y: bk.y, z: bk.z,
+          hitIdx: bestIdx,
+          valid: bk.t !== 'core',
+        };
+        return;
       }
       this.hover = null;
     }
 
     _placeHovered() {
-      if (!this.hover || this.hover.mode !== 'place') return;
+      if (!this.hover || this.hover.action !== 'place') return;
       const data = global.BC_DATA;
+      const H = getDirHelpers();
       const def = data.PART_TYPES[this.selectedPart];
       if (!def || !def.buildable) return;
       if (!this.save.unlockedParts.includes(this.selectedPart)) {
@@ -550,14 +786,15 @@
         return;
       }
 
+      const dir = H.normalizeDir(this.blockDir);
       const targets = [{
         x: this.hover.x, y: this.hover.y, z: this.hover.z,
-        rot: this.blockRot, flip: this.blockFlip,
+        dir,
       }];
       if (this.mirrorX && this.hover.x !== 0) {
         targets.push({
           x: -this.hover.x, y: this.hover.y, z: this.hover.z,
-          rot: mirrorRot(this.blockRot), flip: this.blockFlip,
+          dir: H.mirrorDirX(dir),
         });
       }
 
@@ -590,9 +827,10 @@
         toAdd.push({
           x: t.x, y: t.y, z: t.z,
           t: this.selectedPart,
-          c: this.selectedColor,
-          rot: t.rot,
-          flip: t.flip,
+          c: def.defaultColor,
+          dir: t.dir,
+          rot: t.dir < 4 ? t.dir : 0,
+          flip: false,
         });
         occupied.add(k);
       }
@@ -600,10 +838,28 @@
       if (toAdd.length === 0) return;
       this._pushUndo();
       for (let i = 0; i < toAdd.length; i++) blocks.push(toAdd[i]);
+
+      // Focus the newly placed primary block so immediate re-click cycles its 6-way orientation!
+      this.focusedBlockKey = data.blockKey(toAdd[0].x, toAdd[0].y, toAdd[0].z);
       this.rebuildVisuals();
       this._emitUpdate();
       playSfx('place');
       this._updateHover();
+      this._notifyFocus();
+      this._feedback(`已放置【${def.name}】(${H.DIR_SHORT[dir]}) — 原地再点可切换 6 向朝向`);
+    }
+
+    _rotateHovered() {
+      if (!this.hover || this.hover.hitIdx < 0) return;
+      const data = global.BC_DATA;
+      const bk = this.blueprint[this.hover.hitIdx];
+      if (!bk) return;
+      if (bk.t === 'core') {
+        this._feedback('核心驾驶舱保持朝前 (+Z)，不可旋转');
+        return;
+      }
+      this.focusedBlockKey = data.blockKey(bk.x, bk.y, bk.z);
+      this.cycleFocusedBlockDir();
     }
 
     _deleteHovered() {
@@ -631,67 +887,157 @@
       }
 
       this._pushUndo();
+      let focusCleared = false;
       rmIndices.sort((a, b) => b - a);
-      for (let i = 0; i < rmIndices.length; i++) blocks.splice(rmIndices[i], 1);
+      for (let i = 0; i < rmIndices.length; i++) {
+        const rmBk = blocks[rmIndices[i]];
+        if (this.focusedBlockKey && data.blockKey(rmBk.x, rmBk.y, rmBk.z) === this.focusedBlockKey) {
+          this.focusedBlockKey = null;
+          focusCleared = true;
+        }
+        blocks.splice(rmIndices[i], 1);
+      }
       this.rebuildVisuals();
       this._emitUpdate();
       playSfx('remove');
       this._updateHover();
+      if (focusCleared) this._notifyFocus();
     }
 
-    _paintHovered() {
-      if (!this.hover || this.hover.hitIdx < 0) return;
-      const blocks = this.blueprint;
-      const bk = blocks[this.hover.hitIdx];
-      if (!bk) return;
-      this._pushUndo();
-      bk.c = this.selectedColor;
-      if (this.mirrorX && bk.x !== 0) {
-        const mirrorBk = blocks.find((o) => o.x === -bk.x && o.y === bk.y && o.z === bk.z);
-        if (mirrorBk) mirrorBk.c = this.selectedColor;
-      }
-      this.rebuildVisuals();
-      this._emitUpdate();
-      playSfx('paint');
-    }
+    /* ===== Real 3D Pre-Placement Ghost & Hover Overlays ===== */
 
-    _pickHovered() {
-      if (!this.hover || this.hover.hitIdx < 0) return;
+    _ensurePreviewVisuals(hx, hy, hz) {
       const data = global.BC_DATA;
-      const bk = this.blueprint[this.hover.hitIdx];
-      if (!bk) return;
-      const def = data.getPartDef(bk.t);
-      this.selectedColor = bk.c || this.selectedColor;
-
-      if (bk.t === 'core') {
-        this._feedback('已吸取核心驾驶舱涂装颜色');
-      } else if (def.buildable && this.save.unlockedParts.includes(bk.t)) {
-        this.selectedPart = bk.t;
-        this.category = def.cat;
-        this.blockRot = (bk.rot | 0) & 3;
-        this.blockFlip = Boolean(bk.flip);
-        this.tool = 'place';
-        this._feedback(`已吸取【${def.name}】与当前涂装颜色`);
-      } else {
-        this._feedback(`已吸取涂装颜色（【${def.name}】尚未解锁）`);
+      const H = getDirHelpers();
+      const def = data.getPartDef(this.selectedPart);
+      const dir = H.normalizeDir(this.blockDir);
+      const useMirror = Boolean(this.mirrorX && hx !== 0 && this._inBounds(-hx, hy, hz));
+      const key = `${this.selectedPart}|${hx},${hy},${hz}|${dir}|${useMirror ? 1 : 0}`;
+      if (key === this._previewKey && this._previewVisuals) {
+        return this._previewVisuals;
       }
-      playSfx('click');
-      this._updateHover();
-      this._notifySelect();
+      this._disposePreviewVisuals();
+      const previewBlocks = [{
+        x: hx, y: hy, z: hz,
+        t: this.selectedPart,
+        c: def.defaultColor,
+        dir,
+        rot: dir < 4 ? dir : 0,
+        flip: false,
+      }];
+      if (useMirror) {
+        const mDir = H.mirrorDirX(dir);
+        previewBlocks.push({
+          x: -hx, y: hy, z: hz,
+          t: this.selectedPart,
+          c: def.defaultColor,
+          dir: mDir,
+          rot: mDir < 4 ? mDir : 0,
+          flip: false,
+        });
+      }
+      this._previewVisuals = global.BC_PARTS_MESH.buildVehicleVisuals(
+        this.renderer,
+        previewBlocks,
+        { garagePreview: true }
+      );
+      this._previewKey = key;
+      return this._previewVisuals;
     }
 
-    /* ===== 3D Physics Center Indicators (CoM / CoT / CoL) ===== */
+    _drawHoverOverlay() {
+      if (!this.hover) return;
+      const r = this.renderer;
+      const M = global.BC_MATH;
+      const H = getDirHelpers();
+      const hx = this.hover.x, hy = this.hover.y, hz = this.hover.z;
+
+      if (this.hover.action === 'place') {
+        if (!this._inBounds(hx, hy, hz)) return;
+        const pv = this._ensurePreviewVisuals(hx, hy, hz);
+        const valid = Boolean(this.hover.valid);
+        const tint = valid ? [0.68, 1.0, 0.86] : [1.0, 0.35, 0.35];
+
+        if (pv) {
+          global.BC_PARTS_MESH.drawVehicleVisuals(
+            r,
+            pv,
+            { blueprintOriginWorld: [0, 0, 0], quat: M.Quat.identity() },
+            { time: this.workshopTime, jetThrottle: 0.2, rotorAngle: this.workshopTime * 3.0, rotorRpm: 0.2 },
+            { alpha: 0.60, tint }
+          );
+        }
+
+        // Direction arrow on preview so player immediately sees 6-way facing before clicking
+        const arrowColor = valid ? [0.20, 0.96, 0.72] : [1.0, 0.32, 0.32];
+        const dir = H.normalizeDir(this.blockDir);
+        const gl = r.gl;
+        const hasDepth = Boolean(gl && typeof gl.disable === 'function' && typeof gl.enable === 'function' && gl.DEPTH_TEST !== undefined);
+        if (hasDepth) gl.disable(gl.DEPTH_TEST);
+        try {
+          this._drawArrow([hx, hy, hz], H.dirToVecLocal(dir), 1.35, arrowColor);
+          if (this.mirrorX && hx !== 0 && this._inBounds(-hx, hy, hz)) {
+            this._drawArrow([-hx, hy, hz], H.dirToVecLocal(H.mirrorDirX(dir)), 1.35, arrowColor);
+          }
+        } finally {
+          if (hasDepth) gl.enable(gl.DEPTH_TEST);
+        }
+        return;
+      }
+
+      if (this.hover.action === 'rotate_focused' || this.hover.action === 'rotate') {
+        const bk = this.blueprint[this.hover.hitIdx];
+        if (!bk) return;
+        const canRot = bk.t !== 'core';
+        const boxCol = canRot ? [0.18, 0.88, 1.0] : [1.0, 0.45, 0.25];
+        const arrowCol = [1.0, 0.84, 0.18];
+        const dir = H.normalizeDir(bk);
+        const gl = r.gl;
+        const hasDepth = Boolean(gl && typeof gl.disable === 'function' && typeof gl.enable === 'function' && gl.DEPTH_TEST !== undefined);
+
+        r.drawCube(hx, hy, hz, 1.08, 1.08, 1.08, boxCol, { alpha: 0.30, unlit: true, depthWrite: false, bevel: 0 });
+        if (canRot) {
+          if (hasDepth) gl.disable(gl.DEPTH_TEST);
+          try {
+            this._drawArrow([hx, hy, hz], H.dirToVecLocal(dir), 1.55, arrowCol);
+            if (this.mirrorX && hx !== 0) {
+              const mBk = this.blueprint.find((o, i) => i !== this.hover.hitIdx && o.x === -hx && o.y === hy && o.z === hz && o.t !== 'core');
+              if (mBk) {
+                r.drawCube(-hx, hy, hz, 1.06, 1.06, 1.06, boxCol, { alpha: 0.22, unlit: true, depthWrite: false, bevel: 0 });
+                this._drawArrow([-hx, hy, hz], H.dirToVecLocal(H.normalizeDir(mBk)), 1.55, arrowCol);
+              }
+            }
+          } finally {
+            if (hasDepth) gl.enable(gl.DEPTH_TEST);
+          }
+        }
+        return;
+      }
+
+      if (this.hover.action === 'remove') {
+        const drawDel = (x, y, z) => {
+          r.drawCube(x, y, z, 1.08, 1.08, 1.08, [1.0, 0.24, 0.30], { alpha: 0.46, unlit: true, depthWrite: false, bevel: 0 });
+        };
+        drawDel(hx, hy, hz);
+        if (this.mirrorX && hx !== 0) {
+          const mBk = this.blueprint.find((o, i) => i !== this.hover.hitIdx && o.x === -hx && o.y === hy && o.z === hz && o.t !== 'core');
+          if (mBk) drawDel(-hx, hy, hz);
+        }
+      }
+    }
+
+    /* ===== 3D X-Ray Physics Center Indicators (CoM / CoT / CoL) ===== */
 
     _computeNetThrustDir() {
       const blocks = this.blueprint;
       const data = global.BC_DATA;
-      const M = global.BC_MATH;
+      const H = getDirHelpers();
       let tx = 0, ty = 0, tz = 0;
       for (let i = 0; i < blocks.length; i++) {
         const bk = blocks[i];
         const def = data.getPartDef(bk.t);
         if (!def.jet) continue;
-        const d = M.rotToDirLocal(bk.rot || 0);
+        const d = H.dirToVecLocal(H.normalizeDir(bk));
         const w = def.jet.cruiseThrust;
         tx += d[0] * w;
         ty += d[1] * w;
@@ -705,7 +1051,7 @@
     _drawArrow(origin, dir, length, rgb) {
       const r = this.renderer;
       const M = global.BC_MATH;
-      const shaftLen = Math.max(0.25, length - 0.36);
+      const shaftLen = Math.max(0.25, length - 0.38);
       const mid = [
         origin[0] + dir[0] * (shaftLen * 0.5),
         origin[1] + dir[1] * (shaftLen * 0.5),
@@ -717,7 +1063,7 @@
         origin[2] + dir[2] * shaftLen,
       ];
 
-      // Build quaternion aligning local +Z (or +Y for cone) with dir
+      // Build quaternion aligning local +Z with dir (handles vertical +/-Y cleanly too!)
       const yaw = Math.atan2(dir[0], dir[2]);
       const horiz = Math.hypot(dir[0], dir[2]);
       const pitch = -Math.atan2(dir[1], horiz);
@@ -727,7 +1073,7 @@
         quat: shaftQuat, unlit: true, alpha: 0.92, depthWrite: false, bevel: 0,
       });
 
-      // Unit cone base sits at local (0,0,0) and apex points along local +Z, so shaftQuat aligns it directly!
+      // Unit cone base sits at local (0,0,0) and apex points along local +Z
       r.drawCone(tip[0], tip[1], tip[2], 0.24, 0.48, rgb, {
         quat: shaftQuat, unlit: true, alpha: 0.96, depthWrite: false, bevel: 0,
       });
@@ -772,7 +1118,6 @@
         }
 
         // Pass 2: High-contrast vector arrows & bright core spheres
-        // 1. Center of Thrust (CoT) — Cyan Sphere + Net Thrust Vector Arrow
         if (a.cotLocal) {
           const [tx, ty, tz] = a.cotLocal;
           const thrustDir = this._computeNetThrustDir();
@@ -781,7 +1126,6 @@
           r.drawSphere(tx, ty, tz, 0.11, white, { unlit: true, alpha: 0.92, depthWrite: false });
         }
 
-        // 2. Center of Lift (CoL) — Emerald Sphere + Upward Lift Arrow
         if (a.colLocal) {
           const [lx, ly, lz] = a.colLocal;
           this._drawArrow([lx, ly, lz], [0, 1, 0], 1.95, emerald);
@@ -789,7 +1133,6 @@
           r.drawSphere(lx, ly, lz, 0.11, white, { unlit: true, alpha: 0.92, depthWrite: false });
         }
 
-        // 3. Center of Mass (CoM) — Amber Core Sphere drawn last for highest priority
         if (a.comLocal) {
           const [cx, cy, cz] = a.comLocal;
           r.drawSphere(cx, cy, cz, 0.34 * pulse, amber, { unlit: true, alpha: 0.95, depthWrite: false });
@@ -839,7 +1182,6 @@
 
       const r = this.renderer;
       const M = global.BC_MATH;
-      const R = global.BC_RENDERER;
       const target = [0, 1.4, 0];
       const eye = [
         Math.sin(this.yaw) * Math.cos(this.pitch) * this.distance,
@@ -850,9 +1192,9 @@
       r.beginFrame();
 
       const ident = M.Mat4.identity();
-      r.drawMesh(this.platformMesh, ident, { bevel: 0.35 });
+      r.drawMesh(this.platformMesh, ident, { bevel: 0.25 });
       const rad = this.analysis ? Math.max(4.5, this.analysis.boundingRadius * 1.9) : 8.4;
-      r.drawShadow(0, -0.485, 0, rad, rad, 0.36);
+      r.drawShadow(0, -0.485, 0, rad, rad, 0.34);
 
       if (this.visuals) {
         global.BC_PARTS_MESH.drawVehicleVisuals(
@@ -863,35 +1205,10 @@
         );
       }
 
-      // Draw hover ghost (+ mirror ghost + orientation indicator)
-      if (this.hover) {
-        const selRgb = R.hexToRgb(this.selectedColor);
-        const drawGhost = (x, y, z, rot) => {
-          if (!this._inBounds(x, y, z)) return;
-          if (this.hover.mode === 'place') {
-            r.drawCube(x, y, z, 1.01, 1.01, 1.01, selRgb, { alpha: 0.44, unlit: true, depthWrite: false });
-            const dir = M.rotToDirLocal(rot);
-            const flipOffset = this.blockFlip ? -0.34 : 0.34;
-            r.drawCube(
-              x + dir[0] * 0.46, y + flipOffset * 0.4, z + dir[2] * 0.46,
-              0.24, 0.16, 0.24, [1.0, 0.86, 0.25], { alpha: 0.90, unlit: true }
-            );
-          } else if (this.hover.mode === 'delete') {
-            r.drawCube(x, y, z, 1.07, 1.07, 1.07, [1.0, 0.24, 0.30], { alpha: 0.44, unlit: true, depthWrite: false });
-          } else if (this.hover.mode === 'paint') {
-            r.drawCube(x, y, z, 1.05, 1.05, 1.05, selRgb, { alpha: 0.46, unlit: true, depthWrite: false });
-          } else if (this.hover.mode === 'pick') {
-            r.drawCube(x, y, z, 1.07, 1.07, 1.07, [0.15, 0.90, 1.0], { alpha: 0.44, unlit: true, depthWrite: false });
-          }
-        };
+      // Draw real 3D pre-placement ghost / focus-rotate arrow / remove highlight
+      this._drawHoverOverlay();
 
-        drawGhost(this.hover.x, this.hover.y, this.hover.z, this.blockRot);
-        if (this.mirrorX && this.hover.x !== 0 && this.hover.mode !== 'pick') {
-          drawGhost(-this.hover.x, this.hover.y, this.hover.z, mirrorRot(this.blockRot));
-        }
-      }
-
-      // Draw real-time 3D CoM / CoT / CoL engineering balance indicators
+      // Draw real-time 3D X-Ray CoM / CoT / CoL engineering balance indicators
       this._drawPhysicsIndicators();
     }
 
@@ -919,12 +1236,11 @@
       r.beginFrame();
 
       const ident = M.Mat4.identity();
-      r.drawMesh(this.platformMesh, ident, { bevel: 0.32 });
-      r.drawShadow(0, -0.485, 0, boundR * 2.1, boundR * 2.1, 0.36);
+      r.drawMesh(this.platformMesh, ident, { bevel: 0.25 });
+      r.drawShadow(0, -0.485, 0, boundR * 2.1, boundR * 2.1, 0.34);
 
       if (this.visuals) {
         const quat = M.Quat.fromEuler(this.lobbyAngle, 0, 0);
-        // Hovercraft/heli gentle showcase bob on the turntable
         const profile = this.stats ? this.stats.controlProfile : 'ground';
         const bobY = (profile === 'hover') ? (0.35 + 0.10 * Math.sin(this.lobbyTime * 2.4)) : 0;
         global.BC_PARTS_MESH.drawVehicleVisuals(

@@ -264,14 +264,18 @@
         cotW += ct;
       }
       if (def.rotor) {
-        counts.rotors++;
-        var rl = def.rotor.maxLift || 0;
-        maxRotorLift += rl;
-        var rw = rl * 0.02;
-        colX += b.x * rw;
-        colY += b.y * rw;
-        colZ += b.z * rw;
-        colW += rw;
+        var rDirA = M.normalizeDir(b);
+        var rAxisA = Quat.rotateVec3(M.dirToQuatLocal(rDirA), [0, 1, 0]);
+        if (Math.abs(rAxisA[1]) > 0.5) {
+          counts.rotors++;
+          var rl = def.rotor.maxLift || 0;
+          maxRotorLift += rl;
+          var rw = rl * 0.02;
+          colX += b.x * rw;
+          colY += b.y * rw;
+          colZ += b.z * rw;
+          colW += rw;
+        }
       }
       if (def.tailRotor) {
         counts.tailRotors++;
@@ -493,7 +497,8 @@
       var def = getPartDef(bk.t);
 
       if (def.wheel) {
-        wheels.push({ idx: i, bk: bk, w: def.wheel });
+        var wDir = M.normalizeDir(bk);
+        wheels.push({ idx: i, bk: bk, w: def.wheel, dir: wDir, dirQuat: M.dirToQuatLocal(wDir) });
         if (bk.z - newCom[2] > 0.15 && !def.wheel.skidSteer) {
           hasFrontWheels = true;
         }
@@ -502,22 +507,30 @@
         }
       }
       if (def.hover) {
-        hovers.push({ idx: i, bk: bk, hv: def.hover });
+        var hDir = M.normalizeDir(bk);
+        var hQuat = M.dirToQuatLocal(hDir);
+        var hRayLocal = Quat.rotateVec3(hQuat, [0, -1, 0]);
+        hovers.push({ idx: i, bk: bk, hv: def.hover, dir: hDir, dirQuat: hQuat, rayLocal: hRayLocal, isVertical: hRayLocal[1] < -0.5 });
         if (!body.hoverStates[i]) {
           body.hoverStates[i] = { thrustRatio: 0, groundDist: def.hover.targetHeight || 1.5 };
         }
       }
       if (def.mechLeg) {
-        legs.push({ idx: i, bk: bk, lg: def.mechLeg });
+        var lDir = M.normalizeDir(bk);
+        legs.push({ idx: i, bk: bk, lg: def.mechLeg, dir: lDir });
         if (!body.legStates[i]) {
           body.legStates[i] = { phase: 0, strideOffset: 0, grounded: false };
         }
       }
       if (def.jet) {
-        jets.push({ idx: i, bk: bk, jt: def.jet });
+        var jDir = M.normalizeDir(bk);
+        jets.push({ idx: i, bk: bk, jt: def.jet, dir: jDir, dirLocal: M.dirToVecLocal(jDir) });
       }
       if (def.rotor) {
-        rotors.push({ idx: i, bk: bk, rt: def.rotor });
+        var rDir = M.normalizeDir(bk);
+        var rQuat = M.dirToQuatLocal(rDir);
+        var rAxisL = Quat.rotateVec3(rQuat, [0, 1, 0]);
+        rotors.push({ idx: i, bk: bk, rt: def.rotor, dir: rDir, axisLocal: rAxisL, isVertical: Math.abs(rAxisL[1]) > 0.5 });
       }
       if (def.tailRotor) {
         tailRotors.push({ idx: i, bk: bk, tr: def.tailRotor });
@@ -586,13 +599,15 @@
       var def = getPartDef(b.t);
       var mult = getPartMultiplier(save, b.t);
       var maxHp = Math.max(1, Math.round(((def && def.hp) || 100) * mult));
+      var bDir = M.normalizeDir(b);
       var entry = {
         x: b.x | 0,
         y: b.y | 0,
         z: b.z | 0,
         t: b.t,
-        c: b.c || '#64748b',
-        rot: ((b.rot | 0) % 4 + 4) % 4,
+        c: b.c || (def && def.defaultColor) || '#64748b',
+        dir: bDir,
+        rot: bDir < 4 ? bDir : 0,
         flip: !!b.flip,
         alive: true,
         hp: maxHp,
@@ -605,7 +620,7 @@
     if (cloned.length === 0) {
       var coreDef = getPartDef('core');
       var coreHp = Math.round(((coreDef && coreDef.hp) || 260) * getPartMultiplier(save, 'core'));
-      cloned.push({ x: 0, y: 0, z: 0, t: 'core', c: '#38bdf8', rot: 0, flip: false, alive: true, hp: coreHp, maxHp: coreHp });
+      cloned.push({ x: 0, y: 0, z: 0, t: 'core', c: (coreDef && coreDef.defaultColor) || '#fde68a', dir: 0, rot: 0, flip: false, alive: true, hp: coreHp, maxHp: coreHp });
       coreIndex = 0;
     }
 
@@ -748,6 +763,17 @@
   function projectOntoPlane(v, normal) {
     var d = v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2];
     return [v[0] - normal[0] * d, v[1] - normal[1] * d, v[2] - normal[2] * d];
+  }
+
+  function safeTangent(v, normal, fallback) {
+    var p = projectOntoPlane(v, normal);
+    if (Vec3.lenSq(p) > 1e-6) return Vec3.norm(p);
+    if (fallback) {
+      var pf = projectOntoPlane(fallback, normal);
+      if (Vec3.lenSq(pf) > 1e-6) return Vec3.norm(pf);
+    }
+    var alt = Math.abs(normal[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
+    return Vec3.norm(Vec3.cross(alt, normal));
   }
 
   function addForceAt(forceAccum, torqueAccum, bodyPos, forceW, pointW) {
@@ -1021,13 +1047,31 @@
             ];
             addForceAt(fWorld, tWorld, body.pos, [hitN[0] * fn, hitN[1] * fn, hitN[2] * fn], suspPt);
 
-            // Wheel forward & left basis projected onto contact surface
+            // Wheel forward & left basis respecting 6-dir orientation (dir=2 reverse, dir=1/3 lateral, dir=4/5 safe caster)
+            var wDir = wItem.dir;
             var sinS = Math.sin(ws.steerAngle);
             var cosS = Math.cos(ws.steerAngle);
-            var wFwdW = Quat.rotateVec3(body.quat, [sinS, 0, cosS]);
-            var wLeftW = Quat.rotateVec3(body.quat, [cosS, 0, -sinS]);
-            wFwdW = Vec3.norm(projectOntoPlane(wFwdW, hitN));
-            wLeftW = Vec3.norm(projectOntoPlane(wLeftW, hitN));
+            var baseFwdL, baseLeftL;
+            var isVerticalWheel = (wDir === 4 || wDir === 5);
+            if (isVerticalWheel) {
+              baseFwdL = [0, 0, 1];
+              baseLeftL = [1, 0, 0];
+            } else {
+              baseFwdL = M.dirToVecLocal(wDir);
+              baseLeftL = Quat.rotateVec3(wItem.dirQuat, [1, 0, 0]);
+            }
+            var steeredFwdL = [
+              baseFwdL[0] * cosS + baseLeftL[0] * sinS,
+              0,
+              baseFwdL[2] * cosS + baseLeftL[2] * sinS,
+            ];
+            var steeredLeftL = [
+              baseLeftL[0] * cosS - baseFwdL[0] * sinS,
+              0,
+              baseLeftL[2] * cosS - baseFwdL[2] * sinS,
+            ];
+            var wFwdW = safeTangent(Quat.rotateVec3(body.quat, steeredFwdL), hitN, bodyFwd);
+            var wLeftW = safeTangent(Quat.rotateVec3(body.quat, steeredLeftL), hitN, bodyLeft);
 
             var vFwd = Vec3.dot(vContact, wFwdW);
             var vLat = Vec3.dot(vContact, wLeftW);
@@ -1038,10 +1082,15 @@
             var driveCmd = inp.throttle;
             if (wDef.skidSteer) {
               var sideSign = relX >= 0 ? -1 : 1; // +X is left; left backward + right forward => +Y yaw left
+              if (wDir === 2) sideSign = -sideSign;
               driveCmd = clamp(inp.throttle + sideSign * inp.steer * 1.15, -1.15, 1.15);
             } else if (wDef.isLandingGear && profile === 'plane') {
               driveCmd = body.throttleState;
+            } else if ((wDir === 1 || wDir === 3) && Math.abs(inp.strafe) > 0.05 && Math.abs(inp.throttle) < 0.05) {
+              // Side-mounted wheels also respond cleanly to Q/E strafe
+              driveCmd = inp.strafe * (wDir === 1 ? 1 : -1);
             }
+            if (isVerticalWheel) driveCmd *= 0.35;
 
             var isRearHandbrake = inp.brake && profile === 'ground' && relZ <= 0.15;
             var loadFactor = clamp(fn / Math.max(10, (body.mass * GRAVITY) / Math.max(1, wheelCount)), 0.45, 1.35);
@@ -1108,10 +1157,15 @@
       var hoverCount = hovers.length;
       if (hoverCount > 0) {
         var activeHovers = 0;
+        var activeVerticalHovers = 0;
+        var verticalHoverTotal = 0;
+        for (var hvc = 0; hvc < hoverCount; hvc++) {
+          if (hovers[hvc].isVertical) verticalHoverTotal++;
+        }
         var avgGroundNorm = [0, 0, 0];
-        var hoverWeightShare = (body.mass * GRAVITY) / hoverCount;
-        var hoverMassShare = body.mass / hoverCount;
-        var hoverRayDir = Vec3.norm([
+        var hoverWeightShare = (body.mass * GRAVITY) / Math.max(1, verticalHoverTotal);
+        var hoverMassShare = body.mass / Math.max(1, verticalHoverTotal || hoverCount);
+        var downHoverRayDir = Vec3.norm([
           lerp(bodyDown[0], 0, 0.38),
           lerp(bodyDown[1], -1, 0.38),
           lerp(bodyDown[2], 0, 0.38),
@@ -1125,30 +1179,43 @@
           var hs = body.hoverStates[hIdx];
 
           var hTarget = hv.targetHeight;
-          if (inp.vertical > 0.05) {
-            hTarget += (hv.jumpBoost || 0.6) * 1.55 * inp.vertical;
-          } else if (inp.vertical < -0.05) {
-            hTarget = Math.max(0.7, hTarget + 0.5 * inp.vertical);
+          if (hItem.isVertical) {
+            if (inp.vertical > 0.05) {
+              hTarget += (hv.jumpBoost || 0.6) * 1.55 * inp.vertical;
+            } else if (inp.vertical < -0.05) {
+              hTarget = Math.max(0.7, hTarget + 0.5 * inp.vertical);
+            }
           }
 
           var hMountW = localBlockToWorld(body, hBk.x, hBk.y, hBk.z);
+          var hoverRayDir = hItem.isVertical
+            ? downHoverRayDir
+            : Vec3.norm(Quat.rotateVec3(body.quat, hItem.rayLocal));
+          if (Vec3.lenSq(hoverRayDir) < 0.25) hoverRayDir = downHoverRayDir;
           var hHit = collider.raycast(hMountW, hoverRayDir, hv.maxRayDist);
 
           if (hHit && hHit.t >= 0 && hHit.t <= hv.maxRayDist) {
             activeHovers++;
-            stepGroundContacts++;
             var distH = hHit.t;
             var hNorm = hHit.normal;
-            avgGroundNorm[0] += hNorm[0];
-            avgGroundNorm[1] += hNorm[1];
-            avgGroundNorm[2] += hNorm[2];
-
-            // Blend world up + ramp normal for smooth ramp climbing
-            var liftDir = Vec3.norm([
-              lerp(0, hNorm[0], 0.38),
-              lerp(1, hNorm[1], 0.38),
-              lerp(0, hNorm[2], 0.38),
-            ]);
+            var liftDir;
+            if (hItem.isVertical) {
+              activeVerticalHovers++;
+              stepGroundContacts++;
+              avgGroundNorm[0] += hNorm[0];
+              avgGroundNorm[1] += hNorm[1];
+              avgGroundNorm[2] += hNorm[2];
+              // Blend world up + ramp normal for smooth ramp climbing
+              liftDir = Vec3.norm([
+                lerp(0, hNorm[0], 0.38),
+                lerp(1, hNorm[1], 0.38),
+                lerp(0, hNorm[2], 0.38),
+              ]);
+            } else {
+              // Side/wall-facing hover pad repulses smoothly along surface normal without NaN
+              liftDir = Vec3.norm(hNorm);
+              if (Vec3.lenSq(liftDir) < 0.25) liftDir = [0, 1, 0];
+            }
             var vHoverPt = velocityAtWorldPoint(body, hMountW);
             var vUp = Vec3.dot(vHoverPt, liftDir);
 
@@ -1156,7 +1223,7 @@
             var prox = distH <= hTarget
               ? 1.0
               : clamp(1.0 - (distH - hTarget) / Math.max(0.65, hv.maxRayDist - hTarget), 0, 1);
-            var ff = hoverWeightShare * prox;
+            var ff = hItem.isVertical ? hoverWeightShare * prox : 0;
             var err = hTarget - distH;
             var lowCushion = distH < hTarget * 0.65
               ? hv.kp * 2.2 * (hTarget * 0.65 - distH)
@@ -1171,44 +1238,46 @@
               lerp(hMountW[2], body.pos[2], 0.25),
             ];
             addForceAt(fWorld, tWorld, body.pos, [liftDir[0] * fHover, liftDir[1] * fHover, liftDir[2] * fHover], hoverAppPt);
-            stepLiftKn += fHover;
+            if (hItem.isVertical) stepLiftKn += fHover;
 
-            // Low-friction omnidirectional horizontal hover propulsion
-            var hFwd = Vec3.norm(projectOntoPlane(bodyFwd, liftDir));
-            var hLeft = Vec3.norm(projectOntoPlane(bodyLeft, liftDir));
-            var vHFwd = Vec3.dot(body.vel, hFwd);
-            var vHLeft = Vec3.dot(body.vel, hLeft);
+            // Low-friction omnidirectional horizontal hover propulsion (for downward hover pads)
+            if (hItem.isVertical) {
+              var hFwd = safeTangent(bodyFwd, liftDir, [0, 0, 1]);
+              var hLeft = safeTangent(bodyLeft, liftDir, [1, 0, 0]);
+              var vHFwd = Vec3.dot(body.vel, hFwd);
+              var vHLeft = Vec3.dot(body.vel, hLeft);
 
-            var hBoost = (inp.boost && body.energy > 0.5 && !body.overheated) ? 1.32 : 1.0;
-            var hMaxSpd = hv.maxSpeed * hBoost;
+              var hBoost = (inp.boost && body.energy > 0.5 && !body.overheated) ? 1.32 : 1.0;
+              var hMaxSpd = hv.maxSpeed * hBoost;
 
-            var fHFwd = 0;
-            if (Math.abs(inp.throttle) > 0.04) {
-              if (!((inp.throttle > 0 && vHFwd > hMaxSpd) || (inp.throttle < 0 && vHFwd < -hMaxSpd * 0.7))) {
-                fHFwd = inp.throttle * hv.thrustForce * hBoost;
+              var fHFwd = 0;
+              if (Math.abs(inp.throttle) > 0.04) {
+                if (!((inp.throttle > 0 && vHFwd > hMaxSpd) || (inp.throttle < 0 && vHFwd < -hMaxSpd * 0.7))) {
+                  fHFwd = inp.throttle * hv.thrustForce * hBoost;
+                }
+              } else {
+                fHFwd = -vHFwd * hoverMassShare * 0.9;
               }
-            } else {
-              fHFwd = -vHFwd * hoverMassShare * 0.9;
-            }
 
-            var fHLat = 0;
-            if (Math.abs(inp.strafe) > 0.04) {
-              if (!((inp.strafe > 0 && vHLeft > hMaxSpd * 0.85) || (inp.strafe < 0 && vHLeft < -hMaxSpd * 0.85))) {
-                fHLat = inp.strafe * hv.strafeForce * hBoost;
+              var fHLat = 0;
+              if (Math.abs(inp.strafe) > 0.04) {
+                if (!((inp.strafe > 0 && vHLeft > hMaxSpd * 0.85) || (inp.strafe < 0 && vHLeft < -hMaxSpd * 0.85))) {
+                  fHLat = inp.strafe * hv.strafeForce * hBoost;
+                }
+              } else {
+                // Smooth drifty lateral glide damping
+                fHLat = -vHLeft * hoverMassShare * 1.45;
               }
-            } else {
-              // Smooth drifty lateral glide damping
-              fHLat = -vHLeft * hoverMassShare * 1.45;
-            }
 
-            if (inp.brake) {
-              fHFwd += -vHFwd * hoverMassShare * 4.2;
-              fHLat += -vHLeft * hoverMassShare * 4.2;
-            }
+              if (inp.brake) {
+                fHFwd += -vHFwd * hoverMassShare * 4.2;
+                fHLat += -vHLeft * hoverMassShare * 4.2;
+              }
 
-            fWorld[0] += hFwd[0] * fHFwd + hLeft[0] * fHLat;
-            fWorld[1] += hFwd[1] * fHFwd + hLeft[1] * fHLat;
-            fWorld[2] += hFwd[2] * fHFwd + hLeft[2] * fHLat;
+              fWorld[0] += hFwd[0] * fHFwd + hLeft[0] * fHLat;
+              fWorld[1] += hFwd[1] * fHFwd + hLeft[1] * fHLat;
+              fWorld[2] += hFwd[2] * fHFwd + hLeft[2] * fHLat;
+            }
 
             hs.thrustRatio = clamp(fHover / Math.max(1, hv.maxForce), 0, 1);
             hs.groundDist = distH;
@@ -1218,16 +1287,16 @@
           }
         }
 
-        if (activeHovers > 0) {
+        if (activeVerticalHovers > 0) {
           // Hover smooth yaw steering + terrain-aligned auto-level
           var yawTarget = inp.steer * 2.35;
           var yawGain = body.inertiaLocal[1] * 5.2;
           tLocal[1] += clamp((yawTarget - wLocal[1]) * yawGain, -yawGain * 2.2, yawGain * 2.2);
 
           var terrainUp = Vec3.norm([
-            lerp(0, avgGroundNorm[0] / activeHovers, 0.55),
-            lerp(1, avgGroundNorm[1] / activeHovers, 0.55),
-            lerp(0, avgGroundNorm[2] / activeHovers, 0.55),
+            lerp(0, avgGroundNorm[0] / activeVerticalHovers, 0.55),
+            lerp(1, avgGroundNorm[1] / activeVerticalHovers, 0.55),
+            lerp(0, avgGroundNorm[2] / activeVerticalHovers, 0.55),
           ]);
           var alignAxis = Vec3.cross(bodyUp, terrainUp);
           var alignLocal = Quat.invRotateVec3(body.quat, alignAxis);
@@ -1348,26 +1417,36 @@
         }
       }
 
-      // ---------------- 4. JET ENGINES & VECTORING AFTERBURNERS ----------------
+      // ---------------- 4. 6-DIRECTION JET ENGINES & VECTORING AFTERBURNERS ----------------
       var jets = body._jets;
       var jetBoosting = false;
       if (jets.length > 0) {
         var canBoost = inp.boost && body.energy > 0.5 && !body.overheated;
         var hasGroundProp = (wheels.length + hovers.length + legs.length) > 0;
-        var baseJetThrottle = 0;
+        var hasFwdJet = false;
+        var hasLeftJet = false;
+        var hasRightJet = false;
+        for (var jk = 0; jk < jets.length; jk++) {
+          var jd = jets[jk].dir;
+          if (jd === 0) hasFwdJet = true;
+          else if (jd === 1) hasLeftJet = true;
+          else if (jd === 3) hasRightJet = true;
+        }
 
+        var fwdJetThrottle = 0;
+        var fwdJetBoost = false;
         if (profile === 'plane') {
-          jetBoosting = canBoost && body.throttleState >= -0.05;
-          baseJetThrottle = clamp(body.throttleState, 0, 1);
+          fwdJetBoost = canBoost && body.throttleState >= -0.05;
+          fwdJetThrottle = clamp(body.throttleState, 0, 1);
         } else if (profile === 'heli') {
-          jetBoosting = canBoost;
-          baseJetThrottle = jetBoosting ? 1.0 : Math.max(0, inp.throttle * 0.55);
+          fwdJetBoost = canBoost;
+          fwdJetThrottle = fwdJetBoost ? 1.0 : Math.max(0, inp.throttle * 0.55);
         } else {
-          jetBoosting = canBoost;
-          if (jetBoosting) {
-            baseJetThrottle = 1.0;
+          fwdJetBoost = canBoost;
+          if (fwdJetBoost) {
+            fwdJetThrottle = 1.0;
           } else if (inp.throttle > 0.05) {
-            baseJetThrottle = hasGroundProp ? 0.3 * inp.throttle : inp.throttle;
+            fwdJetThrottle = hasGroundProp ? 0.3 * inp.throttle : inp.throttle;
           }
         }
 
@@ -1376,26 +1455,111 @@
           var jItem = jets[ji];
           var jBk = jItem.bk;
           var jt = jItem.jt;
+          var jDir = jItem.dir;
+          var dirL = jItem.dirLocal;
 
           var thrust = 0;
-          if (jetBoosting) {
-            thrust = jt.boostThrust;
+          var thisJetBoost = false;
+
+          if (jDir === 0) {
+            // Forward (+Z) main jet
+            if (fwdJetBoost) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            } else if (fwdJetThrottle > 0.01) {
+              thrust = jt.cruiseThrust * fwdJetThrottle;
+            }
+          } else if (jDir === 2) {
+            // Backward (-Z) retro / reverse jet
+            if (inp.throttle < -0.05) {
+              if (canBoost) {
+                thrust = jt.boostThrust;
+                thisJetBoost = true;
+              } else {
+                thrust = jt.cruiseThrust * Math.abs(inp.throttle);
+              }
+            } else if (inp.brake && vLocal[2] > 1.0) {
+              thrust = jt.cruiseThrust * 0.85;
+            } else if (canBoost && !hasFwdJet && Math.abs(inp.throttle) < 0.05) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            }
+          } else if (jDir === 1) {
+            // Left (+X) lateral RCS / strafe jet
+            if (inp.strafe > 0.05) {
+              if (canBoost) {
+                thrust = jt.boostThrust;
+                thisJetBoost = true;
+              } else {
+                thrust = jt.cruiseThrust * inp.strafe;
+              }
+            } else if (canBoost && !hasRightJet && inp.strafe >= -0.05) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            }
+          } else if (jDir === 3) {
+            // Right (-X) lateral RCS / strafe jet
+            if (inp.strafe < -0.05) {
+              if (canBoost) {
+                thrust = jt.boostThrust;
+                thisJetBoost = true;
+              } else {
+                thrust = jt.cruiseThrust * Math.abs(inp.strafe);
+              }
+            } else if (canBoost && !hasLeftJet && inp.strafe <= 0.05) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            }
+          } else if (jDir === 4) {
+            // Upward (+Y) VTOL lift jet (nozzle downward)
+            if (inp.vertical > 0.05) {
+              if (canBoost) {
+                thrust = jt.boostThrust;
+                thisJetBoost = true;
+              } else {
+                // Strong VTOL climb thrust on Space so even light single-jet VTOL craft lift cleanly
+                var vtolPower = lerp(jt.cruiseThrust, jt.boostThrust, 0.55);
+                thrust = vtolPower * inp.vertical;
+                if (body.energy > 0.5 && !body.overheated) {
+                  body.energy = Math.max(0, body.energy - (jt.energyDrain || 11) * 0.35 * h);
+                  body.heat = Math.min(body.heatMax, body.heat + (jt.heatRate || 6) * 0.35 * h);
+                }
+              }
+            } else if (canBoost && inp.vertical >= -0.05) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            } else if (inp.throttle > 0.05 && !hasGroundProp && !hasFwdJet) {
+              thrust = lerp(jt.cruiseThrust, jt.boostThrust, 0.35) * inp.throttle;
+            }
+          } else if (jDir === 5) {
+            // Downward (-Y) downforce / track-glue jet (nozzle upward)
+            if (canBoost) {
+              thrust = jt.boostThrust;
+              thisJetBoost = true;
+            } else if (inp.vertical < -0.05) {
+              thrust = jt.cruiseThrust * Math.abs(inp.vertical);
+            } else if (Math.abs(inp.throttle) > 0.05 || speed > 10.0) {
+              var dfFactor = clamp(Math.max(Math.abs(inp.throttle), speed / 34.0), 0, 1);
+              thrust = jt.cruiseThrust * dfFactor;
+            }
+          }
+
+          if (thisJetBoost) {
+            jetBoosting = true;
             body.energy = Math.max(0, body.energy - (jt.energyDrain || 11) * h);
             body.heat = Math.min(body.heatMax, body.heat + (jt.heatRate || 6) * h);
             if (body.heat >= body.heatMax) body.overheated = true;
-          } else if (baseJetThrottle > 0.01) {
-            thrust = jt.cruiseThrust * baseJetThrottle;
           }
 
           if (thrust > 0.01) {
-            var dirL = M.rotToDirLocal(jBk.rot);
             var dirW = Quat.rotateVec3(body.quat, dirL);
             fWorld[0] += dirW[0] * thrust;
             fWorld[1] += dirW[1] * thrust;
             fWorld[2] += dirW[2] * thrust;
             stepThrustKn += thrust;
+            if (jDir === 4) stepLiftKn += thrust;
 
-            // Real CoT offset torque (damped to stay fun & non-divergent)
+            // Real 3D CoT offset torque (damped & clamped to stay fun and non-divergent)
             var rxL = jBk.x - body.comLocal[0];
             var ryL = jBk.y - body.comLocal[1];
             var rzL = jBk.z - body.comLocal[2];
@@ -1416,7 +1580,7 @@
             tLocal[2] += rawTz;
 
             // Thrust vectoring gimbal control (especially afterburner)
-            if (jt.gimbalTorque > 0 && (profile === 'plane' || !body.grounded)) {
+            if (jt.gimbalTorque > 0 && (profile === 'plane' || jDir === 4 || !body.grounded)) {
               var gScale = clamp(thrust / Math.max(1, jt.cruiseThrust), 0.35, 1.5);
               tLocal[0] += -effPitch * jt.gimbalTorque * 1.25 * gScale;
               tLocal[1] += effYaw * jt.gimbalTorque * 0.8 * gScale;
@@ -1431,116 +1595,142 @@
         body.energy = Math.min(body.energyMax, body.energy + body.energyRegen * h);
       }
 
-      // ---------------- 5. HELICOPTER MAIN ROTOR & TAIL ROTOR ----------------
+      // ---------------- 5. HELICOPTER MAIN ROTOR (6-DIR) & TAIL ROTOR ----------------
       var rotors = body._rotors;
       var hasTailRotor = body._tailRotors.length > 0;
+      var hasVerticalRotor = false;
       if (rotors.length > 0) {
+        var sumVertMaxLift = 0;
+        var maxSpinRate = 28;
+        var sumCyclicTorque = 0;
+        var vertRotorCount = 0;
+        for (var ri = 0; ri < rotors.length; ri++) {
+          if (rotors[ri].rt.spinRate > maxSpinRate) maxSpinRate = rotors[ri].rt.spinRate;
+          if (rotors[ri].isVertical) {
+            vertRotorCount++;
+            sumVertMaxLift += rotors[ri].rt.maxLift;
+            sumCyclicTorque += rotors[ri].rt.cyclicTorque;
+          }
+        }
+        hasVerticalRotor = vertRotorCount > 0;
+
         var heliActive = inp.vertical > 0.05 || Math.abs(inp.throttle) > 0.08 || Math.abs(inp.steer) > 0.08 || !body.grounded;
         var targetRpm = heliActive ? 1.0 : 0.72;
         body.rotorRpm = lerp(body.rotorRpm, targetRpm, Math.min(1, 3.0 * h));
-
-        var sumMaxLift = 0;
-        var maxSpinRate = 28;
-        var sumCyclicTorque = 0;
-        for (var ri = 0; ri < rotors.length; ri++) {
-          sumMaxLift += rotors[ri].rt.maxLift;
-          sumCyclicTorque += rotors[ri].rt.cyclicTorque;
-          if (rotors[ri].rt.spinRate > maxSpinRate) maxSpinRate = rotors[ri].rt.spinRate;
-        }
         body.rotorAngle += maxSpinRate * body.rotorRpm * h;
 
-        var availLift = sumMaxLift * body.rotorRpm;
-        var weightH = body.mass * GRAVITY;
-        var upY = clamp(bodyUp[1], 0.42, 1.0);
-        var hoverNeeded = weightH / upY;
-
-        var desiredLift = 0;
-        var heliMovingCmd = Math.abs(inp.throttle) > 0.08 || Math.abs(inp.strafe) > 0.08 || Math.abs(inp.steer) > 0.08;
-        if (inp.vertical > 0.05) {
-          var targetClimbVy = inp.vertical * 12.5;
-          var climbLift = hoverNeeded + (targetClimbVy - body.vel[1]) * body.mass * 3.6;
-          desiredLift = clamp(climbLift, hoverNeeded * 0.65, availLift);
-        } else if (inp.vertical < -0.05) {
-          var targetDescVy = inp.vertical * 11.0;
-          var descLift = hoverNeeded + (targetDescVy - body.vel[1]) * body.mass * 3.2;
-          desiredLift = clamp(descLift, weightH * 0.22, availLift);
-        } else if (!body.grounded || body.altitudeM > 1.35 || heliMovingCmd) {
-          // Intelligent auto-hover collective holds altitude cleanly even while pitching forward
-          var minActiveLift = heliMovingCmd ? hoverNeeded * 0.78 : hoverNeeded * 0.52;
-          var holdLift = hoverNeeded - body.vel[1] * body.mass * 3.0;
-          desiredLift = clamp(holdLift, minActiveLift, availLift);
-        } else {
-          // Idle on landing pad
-          desiredLift = Math.min(weightH * 0.32, availLift);
-        }
-
-        var rawRotorYawDrag = 0;
-        for (var rj = 0; rj < rotors.length; rj++) {
-          var rItem = rotors[rj];
-          var rBk = rItem.bk;
-          var rt = rItem.rt;
-          var shareLift = desiredLift * (rt.maxLift / Math.max(1, sumMaxLift));
-          var rMountW = localBlockToWorld(body, rBk.x, rBk.y, rBk.z);
-          var rAppPt = [
-            lerp(rMountW[0], body.pos[0], 0.72),
-            lerp(rMountW[1], body.pos[1], 0.72),
-            lerp(rMountW[2], body.pos[2], 0.72),
-          ];
-          addForceAt(fWorld, tWorld, body.pos, [bodyUp[0] * shareLift, bodyUp[1] * shareLift, bodyUp[2] * shareLift], rAppPt);
-          stepLiftKn += shareLift;
-          var liftFrac = clamp(shareLift / Math.max(1, rt.maxLift), 0, 1);
-          rawRotorYawDrag += rt.yawTorqueDrag * (0.45 + 0.55 * liftFrac) * body.rotorRpm;
-        }
-
-        // Cyclic pitch & roll control
-        // W (throttle=+1) tilts nose DOWN (+pitch) to accelerate forward; A/Q tilts LEFT (-roll)
-        var cmdPitch = clamp(inp.throttle - inp.pitch, -1, 1);
-        var cmdRoll = clamp(inp.roll - inp.steer * 0.72 - inp.strafe * 0.88, -1, 1);
-
-        if (inp.stabilize) {
-          var tgtPitch = cmdPitch * 0.42;
-          var tgtRoll = cmdRoll * 0.42;
-          tLocal[0] += clamp((tgtPitch - euler.pitch) * sumCyclicTorque * 3.6 - wLocal[0] * sumCyclicTorque * 1.05, -sumCyclicTorque * 1.8, sumCyclicTorque * 1.8);
-          tLocal[2] += clamp((tgtRoll - euler.roll) * sumCyclicTorque * 3.6 - wLocal[2] * sumCyclicTorque * 1.05, -sumCyclicTorque * 1.8, sumCyclicTorque * 1.8);
-        } else {
-          tLocal[0] += cmdPitch * sumCyclicTorque * 1.1 - wLocal[0] * sumCyclicTorque * 0.35;
-          tLocal[2] += cmdRoll * sumCyclicTorque * 1.1 - wLocal[2] * sumCyclicTorque * 0.35;
-        }
-
-        // Gentle airborne horizontal hover damping so releasing WASD settles into crisp hover
-        if (!body.grounded && Math.abs(cmdPitch) < 0.08 && Math.abs(cmdRoll) < 0.08) {
-          fWorld[0] -= body.vel[0] * body.mass * 0.45;
-          fWorld[2] -= body.vel[2] * body.mass * 0.45;
-        }
-
-        // Tail rotor anti-torque & yaw authority
-        var totalAntiTorque = 0;
-        var totalTailYaw = 0;
-        for (var ti = 0; ti < body._tailRotors.length; ti++) {
-          totalAntiTorque += body._tailRotors[ti].tr.antiTorque || 0;
-          totalTailYaw += body._tailRotors[ti].tr.yawTorque || 0;
-        }
-
-        // Uncompensated rotor reaction torque -> unmistakable yaw spin if tail rotor is missing/destroyed!
-        var uncompYaw = Math.max(0, rawRotorYawDrag - totalAntiTorque);
-        if (uncompYaw > 0.01) {
-          tLocal[1] -= uncompYaw * 2.25;
-        }
-
-        if (totalTailYaw > 0) {
-          var heliYawCmd = inp.yaw;
-          if (Math.abs(heliYawCmd) < 0.05 && Math.abs(inp.steer) > 0.05) {
-            heliYawCmd = inp.steer * 0.72;
+        // Horizontal propeller rotors (dir = 4/5): thrust cleanly along Quat.rotateVec3(dirQuat, [0,1,0])
+        for (var rp = 0; rp < rotors.length; rp++) {
+          if (rotors[rp].isVertical) continue;
+          var rpItem = rotors[rp];
+          var propCmd = profile === 'plane' ? clamp(body.throttleState, 0, 1) : clamp(inp.throttle, -0.6, 1);
+          if (Math.abs(propCmd) > 0.02 || inp.boost) {
+            var propMag = rpItem.rt.maxLift * 0.35 * body.rotorRpm * (inp.boost ? 1.25 : Math.abs(propCmd));
+            var propSign = propCmd < -0.02 ? -1 : 1;
+            var axisW = Quat.rotateVec3(body.quat, rpItem.axisLocal);
+            fWorld[0] += axisW[0] * propMag * propSign;
+            fWorld[1] += axisW[1] * propMag * propSign;
+            fWorld[2] += axisW[2] * propMag * propSign;
+            stepThrustKn += propMag;
           }
-          if (Math.abs(heliYawCmd) < 0.05 && inp.aimDirWorld) {
-            var aimH = Quat.invRotateVec3(body.quat, Vec3.norm(inp.aimDirWorld));
-            var aimYawErr = Math.atan2(aimH[0], Math.max(0.1, aimH[2]));
-            heliYawCmd = clamp(aimYawErr * 1.1, -0.65, 0.65);
+        }
+
+        if (hasVerticalRotor) {
+          var availLift = sumVertMaxLift * body.rotorRpm;
+          var weightH = body.mass * GRAVITY;
+          var upY = clamp(bodyUp[1], 0.42, 1.0);
+          var hoverNeeded = weightH / upY;
+
+          var desiredLift = 0;
+          var heliMovingCmd = Math.abs(inp.throttle) > 0.08 || Math.abs(inp.strafe) > 0.08 || Math.abs(inp.steer) > 0.08;
+          if (inp.vertical > 0.05) {
+            var targetClimbVy = inp.vertical * 12.5;
+            var climbLift = hoverNeeded + (targetClimbVy - body.vel[1]) * body.mass * 3.6;
+            desiredLift = clamp(climbLift, hoverNeeded * 0.65, availLift);
+          } else if (inp.vertical < -0.05) {
+            var targetDescVy = inp.vertical * 11.0;
+            var descLift = hoverNeeded + (targetDescVy - body.vel[1]) * body.mass * 3.2;
+            desiredLift = clamp(descLift, weightH * 0.22, availLift);
+          } else if (!body.grounded || body.altitudeM > 1.35 || heliMovingCmd) {
+            // Intelligent auto-hover collective holds altitude cleanly even while pitching forward
+            var minActiveLift = heliMovingCmd ? hoverNeeded * 0.78 : hoverNeeded * 0.52;
+            var holdLift = hoverNeeded - body.vel[1] * body.mass * 3.0;
+            desiredLift = clamp(holdLift, minActiveLift, availLift);
+          } else {
+            // Idle on landing pad
+            desiredLift = Math.min(weightH * 0.32, availLift);
           }
-          tLocal[1] += heliYawCmd * totalTailYaw - wLocal[1] * totalTailYaw * 0.65;
-        } else {
-          // Weak air yaw drag only so tail-rotor loss produces a vivid, controllable spinout (~1.5-2.8 rad/s)
-          tLocal[1] -= wLocal[1] * 12.0;
+
+          var rawRotorYawDrag = 0;
+          for (var rj = 0; rj < rotors.length; rj++) {
+            var rItem = rotors[rj];
+            if (!rItem.isVertical) continue;
+            var rBk = rItem.bk;
+            var rt = rItem.rt;
+            var shareLift = desiredLift * (rt.maxLift / Math.max(1, sumVertMaxLift));
+            var rAxisW = Quat.rotateVec3(body.quat, rItem.axisLocal);
+            var rMountW = localBlockToWorld(body, rBk.x, rBk.y, rBk.z);
+            var rAppPt = [
+              lerp(rMountW[0], body.pos[0], 0.72),
+              lerp(rMountW[1], body.pos[1], 0.72),
+              lerp(rMountW[2], body.pos[2], 0.72),
+            ];
+            addForceAt(fWorld, tWorld, body.pos, [rAxisW[0] * shareLift, rAxisW[1] * shareLift, rAxisW[2] * shareLift], rAppPt);
+            stepLiftKn += shareLift;
+            var liftFrac = clamp(shareLift / Math.max(1, rt.maxLift), 0, 1);
+            rawRotorYawDrag += rt.yawTorqueDrag * (0.45 + 0.55 * liftFrac) * body.rotorRpm;
+          }
+
+          // Cyclic pitch & roll control
+          // W (throttle=+1) tilts nose DOWN (+pitch) to accelerate forward; A/Q tilts LEFT (-roll)
+          var cmdPitch = clamp(inp.throttle - inp.pitch, -1, 1);
+          var cmdRoll = clamp(inp.roll - inp.steer * 0.72 - inp.strafe * 0.88, -1, 1);
+
+          if (inp.stabilize) {
+            var tgtPitch = cmdPitch * 0.42;
+            var tgtRoll = cmdRoll * 0.42;
+            tLocal[0] += clamp((tgtPitch - euler.pitch) * sumCyclicTorque * 3.6 - wLocal[0] * sumCyclicTorque * 1.05, -sumCyclicTorque * 1.8, sumCyclicTorque * 1.8);
+            tLocal[2] += clamp((tgtRoll - euler.roll) * sumCyclicTorque * 3.6 - wLocal[2] * sumCyclicTorque * 1.05, -sumCyclicTorque * 1.8, sumCyclicTorque * 1.8);
+          } else {
+            tLocal[0] += cmdPitch * sumCyclicTorque * 1.1 - wLocal[0] * sumCyclicTorque * 0.35;
+            tLocal[2] += cmdRoll * sumCyclicTorque * 1.1 - wLocal[2] * sumCyclicTorque * 0.35;
+          }
+
+          // Gentle airborne horizontal hover damping so releasing WASD settles into crisp hover
+          if (!body.grounded && Math.abs(cmdPitch) < 0.08 && Math.abs(cmdRoll) < 0.08) {
+            fWorld[0] -= body.vel[0] * body.mass * 0.45;
+            fWorld[2] -= body.vel[2] * body.mass * 0.45;
+          }
+
+          // Tail rotor anti-torque & yaw authority
+          var totalAntiTorque = 0;
+          var totalTailYaw = 0;
+          for (var ti = 0; ti < body._tailRotors.length; ti++) {
+            totalAntiTorque += body._tailRotors[ti].tr.antiTorque || 0;
+            totalTailYaw += body._tailRotors[ti].tr.yawTorque || 0;
+          }
+
+          // Uncompensated rotor reaction torque -> unmistakable yaw spin if tail rotor is missing/destroyed!
+          var uncompYaw = Math.max(0, rawRotorYawDrag - totalAntiTorque);
+          if (uncompYaw > 0.01) {
+            tLocal[1] -= uncompYaw * 2.25;
+          }
+
+          if (totalTailYaw > 0) {
+            var heliYawCmd = inp.yaw;
+            if (Math.abs(heliYawCmd) < 0.05 && Math.abs(inp.steer) > 0.05) {
+              heliYawCmd = inp.steer * 0.72;
+            }
+            if (Math.abs(heliYawCmd) < 0.05 && inp.aimDirWorld) {
+              var aimH = Quat.invRotateVec3(body.quat, Vec3.norm(inp.aimDirWorld));
+              var aimYawErr = Math.atan2(aimH[0], Math.max(0.1, aimH[2]));
+              heliYawCmd = clamp(aimYawErr * 1.1, -0.65, 0.65);
+            }
+            tLocal[1] += heliYawCmd * totalTailYaw - wLocal[1] * totalTailYaw * 0.65;
+          } else {
+            // Weak air yaw drag only so tail-rotor loss produces a vivid, controllable spinout (~1.5-2.8 rad/s)
+            tLocal[1] -= wLocal[1] * 12.0;
+          }
         }
       }
 
@@ -1692,7 +1882,7 @@
       }
 
       // Angular velocity damping (preserve tail-rotor-loss helicopter spin on local Y!)
-      var heliNoTail = rotors.length > 0 && !hasTailRotor;
+      var heliNoTail = hasVerticalRotor && !hasTailRotor;
       var baseDampX = body.inertiaLocal[0] * 0.65 + gyroTorqueDamp;
       var baseDampY = heliNoTail ? (body.inertiaLocal[1] * 0.08 + gyroTorqueDamp * 0.12) : (body.inertiaLocal[1] * 0.55 + gyroTorqueDamp * 0.65);
       var baseDampZ = body.inertiaLocal[2] * 0.65 + gyroTorqueDamp;

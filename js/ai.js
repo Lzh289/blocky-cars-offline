@@ -155,7 +155,7 @@
       const dy = ob.pos[1] - myPos[1];
       const dz = ob.pos[2] - myPos[2];
       const dist = Math.hypot(dx, dy, dz);
-      if (dist > 195) continue;
+      if (dist > 265) continue;
 
       let score = dist;
       // Favor targets in line of sight
@@ -750,11 +750,11 @@
     const groundHere = collider ? collider.getGroundHeightAt(pos[0], pos[2], pos[1] + 35) : 0;
     const altAGL = pos[1] - groundHere;
 
-    // Predict position 1.4s ahead for terrain avoidance!
-    const predX = clamp(pos[0] + vel[0] * 1.4, -halfSize + 4, halfSize - 4);
-    const predZ = clamp(pos[2] + vel[2] * 1.4, -halfSize + 4, halfSize - 4);
-    const predY = pos[1] + vel[1] * 1.4;
-    const groundAhead = collider ? collider.getGroundHeightAt(predX, predZ, Math.max(pos[1] + 40, 50)) : 0;
+    // Predict position 1.6s ahead for terrain & hill avoidance on expanded v4.0 maps!
+    const predX = clamp(pos[0] + vel[0] * 1.6, -halfSize + 4, halfSize - 4);
+    const predZ = clamp(pos[2] + vel[2] * 1.6, -halfSize + 4, halfSize - 4);
+    const predY = pos[1] + vel[1] * 1.6;
+    const groundAhead = collider ? collider.getGroundHeightAt(predX, predZ, Math.max(pos[1] + 55, 65)) : 0;
 
     let aimWorldPoint = [pos[0] + fwd[0] * 60, pos[1] + fwd[1] * 60, pos[2] + fwd[2] * 60];
     let shouldFire = false;

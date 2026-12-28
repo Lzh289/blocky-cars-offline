@@ -1,4 +1,4 @@
-/* Blocky Cars Offline v3.0 — Core Multi-Mode Battle & Sandbox Physics Engine
+/* Blocky Cars Offline v4.0 — Core Multi-Mode Battle & Sandbox Physics Engine
    Exports: window.BC_BATTLE = { BattleEngine }
    Modes: sandbox (Physics Test Range), team (4v4), deathmatch (8-FFA), race (3-Lap Circuit) */
 (function (global) {
@@ -38,17 +38,19 @@
     return [0.8, 0.85, 0.9];
   }
 
-  function recolorBlueprintForTeam(blocks, teamColorHex) {
-    const paintable = ['#3b82f6', '#e85d4a', '#10b981', '#ec4899', '#8b5cf6', '#eab308', '#f97316'];
+  // v4.0: Preserve every part's intrinsic textured defaultColor (factions are identified via floating badges & minimap!)
+  function recolorBlueprintForTeam(blocks) {
+    const M = global.BC_MATH;
+    const getDef = global.BC_DATA && global.BC_DATA.getPartDef;
     return blocks.map((bk) => {
-      if (bk.t === 'core' || bk.t === 'bulletproof_glass' || bk.t === 'gyro' || bk.t === 'cooler') {
-        return { ...bk };
-      }
-      const c = String(bk.c || '').toLowerCase();
-      if (paintable.includes(c)) {
-        return { ...bk, c: teamColorHex };
-      }
-      return { ...bk };
+      const dir = (M && typeof M.normalizeDir === 'function') ? M.normalizeDir(bk) : ((bk.rot || 0) & 3);
+      const def = getDef ? getDef(bk.t) : null;
+      return {
+        ...bk,
+        dir,
+        rot: dir < 4 ? dir : 0,
+        c: (def && def.defaultColor) ? def.defaultColor : (bk.c || '#e2e8f0'),
+      };
     });
   }
 
@@ -173,6 +175,7 @@
       if (this.map) {
         if (this.map.mesh) this.renderer.deleteMesh(this.map.mesh);
         if (this.map.ringMesh) this.renderer.deleteMesh(this.map.ringMesh);
+        if (this.map.crateMesh) this.renderer.deleteMesh(this.map.crateMesh);
         this.map = null;
       }
     }
@@ -517,13 +520,18 @@
           const w = def.weapon;
           const prev = oldWeaponsByIdx[i];
           const dp = dpByIdx[i];
-          const baseYaw = [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5][(bk.rot || 0) & 3];
+          const M = global.BC_MATH;
+          const dir = (M && typeof M.normalizeDir === 'function') ? M.normalizeDir(bk) : ((bk.rot || 0) & 3);
+          const dirQuat = (dp && dp.dirQuat)
+            ? dp.dirQuat
+            : ((M && typeof M.dirToQuatLocal === 'function') ? M.dirToQuatLocal(dir) : [0, 0, 0, 1]);
           const wObj = {
             blockIndex: i,
             partId: bk.t,
             def: w,
-            baseYaw,
-            yawLocal: prev ? prev.yawLocal : baseYaw,
+            dir,
+            dirQuat,
+            yawMount: prev ? prev.yawMount : 0,
             elevation: prev ? prev.elevation : clamp(0, w.pitchMin || -0.25, w.pitchMax || 0.7),
             recoil: prev ? prev.recoil : 0,
             cooldownTimer: prev ? prev.cooldownTimer : 0,
@@ -535,7 +543,7 @@
           };
           weapons.push(wObj);
           v.turretStates[i] = {
-            yawLocal: wObj.yawLocal,
+            yawLocal: wObj.yawMount,
             pitchLocal: -wObj.elevation,
             recoil: wObj.recoil,
           };
@@ -1137,7 +1145,7 @@
       // Compute exact 3D crosshair aimWorldPoint & infrared rocket lock-on candidate!
       const rayO = this.camPos;
       const rayD = this.camForward;
-      let bestDist = 210;
+      let bestDist = 260;
       const wHit = this.map.collider.raycast(rayO, rayD, bestDist);
       if (wHit && wHit.t > 4.0) bestDist = wHit.t;
 
@@ -1214,44 +1222,43 @@
         wObj.cooldownTimer = Math.max(0, wObj.cooldownTimer - dt);
         wObj.recoil = Math.max(0, wObj.recoil - dt * 5.2);
 
-        // Compute desired turret yaw & elevation in blueprint-local space
-        const rx = aimLocal[0] - bk.x;
-        const ry = aimLocal[1] - bk.y;
-        const rz = aimLocal[2] - bk.z;
-        const horiz = Math.hypot(rx, rz);
+        // v4.0 6-Way Turret Aiming: transform aim target into turret's dirQuat mount-local frame!
+        const relVeh = [aimLocal[0] - bk.x, aimLocal[1] - bk.y, aimLocal[2] - bk.z];
+        const relMount = Q.invRotateVec3(wObj.dirQuat, relVeh);
+        const horiz = Math.hypot(relMount[0], relMount[2]);
 
-        let wantYaw = Math.atan2(rx, rz);
+        let wantYawMount = Math.atan2(relMount[0], relMount[2]);
         let wantElev;
-        if (wObj.partId === 'mortar') {
+        if (wObj.partId === 'mortar' && wObj.dir < 4) {
           const worldDx = aimWorldPoint[0] - body.pos[0];
           const worldDz = aimWorldPoint[2] - body.pos[2];
           const worldDy = aimWorldPoint[1] - body.pos[1];
           wantElev = solveBallisticElevation(Math.hypot(worldDx, worldDz), worldDy, wDef.speed || 48, wDef.gravity || 24, false);
         } else {
-          wantElev = Math.atan2(ry, Math.max(0.25, horiz));
-          // Slight ballistic gravity compensation for tank cannons
-          if (wDef.gravity > 3 && horiz > 12) {
+          wantElev = Math.atan2(relMount[1], Math.max(0.25, horiz));
+          // Slight ballistic gravity compensation for horizontally mounted cannons
+          if (wObj.dir < 4 && wDef.gravity > 3 && horiz > 12) {
             const tFlight = clamp(horiz / Math.max(30, wDef.speed || 78), 0, 1.5);
             wantElev += Math.atan2(0.5 * wDef.gravity * tFlight * tFlight, horiz);
           }
         }
 
         if (wDef.turretType === 'fixed') {
-          wantYaw = wObj.baseYaw + clamp(normAngle(wantYaw - wObj.baseYaw), -0.14, 0.14);
+          wantYawMount = clamp(wantYawMount, -0.14, 0.14);
         } else if (wDef.turretType === 'limited') {
-          wantYaw = wObj.baseYaw + clamp(normAngle(wantYaw - wObj.baseYaw), -0.88, 0.88);
+          wantYawMount = clamp(wantYawMount, -0.88, 0.88);
         }
         wantElev = clamp(wantElev, wDef.pitchMin !== undefined ? wDef.pitchMin : -0.25, wDef.pitchMax !== undefined ? wDef.pitchMax : 0.72);
 
-        // Smooth turret slewing
+        // Smooth turret slewing inside mount-local frame
         const turnSpeed = (wObj.partId === 'mg' || wObj.partId === 'minigun') ? 10.5 : 6.2;
-        const yawDiff = normAngle(wantYaw - wObj.yawLocal);
-        wObj.yawLocal = normAngle(wObj.yawLocal + clamp(yawDiff, -turnSpeed * dt, turnSpeed * dt));
+        const yawDiff = normAngle(wantYawMount - wObj.yawMount);
+        wObj.yawMount = normAngle(wObj.yawMount + clamp(yawDiff, -turnSpeed * dt, turnSpeed * dt));
         wObj.elevation += clamp(wantElev - wObj.elevation, -turnSpeed * dt, turnSpeed * dt);
 
-        // Publish to animState (remember voxel-parts pitchLocal = -elevation!)
+        // Publish to animState (mount-relative yawLocal & pitchLocal = -elevation)
         v.turretStates[wObj.blockIndex] = {
-          yawLocal: wObj.yawLocal,
+          yawLocal: wObj.yawMount,
           pitchLocal: -wObj.elevation,
           recoil: wObj.recoil,
         };
@@ -1268,7 +1275,6 @@
 
         // Trigger new shot!
         if (shouldFire && wObj.cooldownTimer <= 0 && !body.overheated) {
-          // Ensure heavy turrets are reasonably aligned before firing (avoids shooting backwards through own chassis)
           if (Math.abs(yawDiff) < 0.75 || wDef.turretType === 'fixed') {
             wObj.cooldownTimer = wDef.cooldown || 0.5;
             this._fireWeaponShot(v, wObj, bk, homingTarget, heatScale);
@@ -1286,10 +1292,11 @@
       const Q = global.BC_MATH.Quat;
       const wDef = wObj.def;
 
-      // Exact world muzzle position & barrel direction matching BC_PARTS_MESH
-      const qYaw = Q.fromAxisAngle([0, 1, 0], wObj.yawLocal);
-      const pOff = Q.rotateVec3(qYaw, wObj.pivotOffset);
-      const qBarrel = Q.fromEuler(wObj.yawLocal, -wObj.elevation, 0);
+      // Exact 6-way world muzzle position & barrel direction in dirQuat mount frame
+      const qDir = wObj.dirQuat || [0, 0, 0, 1];
+      const qYawLocal = Q.mul(qDir, Q.fromAxisAngle([0, 1, 0], wObj.yawMount));
+      const pOff = Q.rotateVec3(qYawLocal, wObj.pivotOffset);
+      const qBarrelLocal = Q.mul(qDir, Q.fromEuler(wObj.yawMount, -wObj.elevation, 0));
 
       // Alternate left/right twin barrels on twin_cannon!
       const baseMuzzle = wObj.muzzleOffset || [0, 0.05, 1.05];
@@ -1298,7 +1305,7 @@
         wObj.barrelToggle = 1 - wObj.barrelToggle;
         lateralShift = wObj.barrelToggle ? 0.16 : -0.16;
       }
-      const mOff = Q.rotateVec3(qBarrel, [baseMuzzle[0] + lateralShift, baseMuzzle[1], baseMuzzle[2]]);
+      const mOff = Q.rotateVec3(qBarrelLocal, [baseMuzzle[0] + lateralShift, baseMuzzle[1], baseMuzzle[2]]);
       const muzzleWorld = global.BC_PHYSICS.localBlockToWorld(
         body,
         bk.x + pOff[0] + mOff[0],
@@ -1306,11 +1313,11 @@
         bk.z + pOff[2] + mOff[2]
       );
 
-      // Apply organic spread around barrel axis
+      // Apply organic spread around 6-way barrel axis
       const spread = wDef.spread || 0.01;
       const spX = (Math.random() - 0.5) * 2 * spread;
       const spY = (Math.random() - 0.5) * 2 * spread;
-      const localDir = Q.rotateVec3(qBarrel, [spX, spY, 1.0]);
+      const localDir = Q.rotateVec3(qBarrelLocal, [spX, spY, 1.0]);
       const dLen = Math.hypot(localDir[0], localDir[1], localDir[2]) || 1;
       const fireDirW = Q.rotateVec3(body.quat, [localDir[0] / dLen, localDir[1] / dLen, localDir[2] / dLen]);
 
@@ -2324,7 +2331,7 @@
       const body = v.body;
       const Q = global.BC_MATH.Quat;
 
-      // Jet exhaust smoke contrails when jet engines are thrusting!
+      // Jet exhaust smoke contrails (sleek & translucent for player so high-speed chase camera stays crystal clear!)
       if (v.visuals && v.visuals.dynamicParts && (v.jetThrottleVis > 0.25 || v.isBoosting)) {
         for (let i = 0; i < v.visuals.dynamicParts.length; i++) {
           const dp = v.visuals.dynamicParts[i];
@@ -2332,18 +2339,23 @@
             const noz = dp.nozzleOffset || [0, 0, -0.55];
             const nozW = global.BC_PHYSICS.localBlockToWorld(body, dp.x + noz[0], dp.y + noz[1], dp.z + noz[2]);
             const backW = Q.rotateVec3(body.quat, dp.thrustDirLocal ? [-dp.thrustDirLocal[0], -dp.thrustDirLocal[1], -dp.thrustDirLocal[2]] : [0, 0, -1]);
+            const isPl = v.isPlayer;
             this.particles.push({
-              x: nozW[0], y: nozW[1], z: nozW[2],
-              vx: backW[0] * 6 + (Math.random() - 0.5) * 1.5,
-              vy: backW[1] * 6 + 0.8,
-              vz: backW[2] * 6 + (Math.random() - 0.5) * 1.5,
-              size: v.isBoosting ? 0.36 : 0.24,
-              grow: 1.4,
-              life: 0.36, maxLife: 0.36,
-              color: v.isBoosting ? [0.42, 0.88, 1.0] : [0.85, 0.88, 0.92],
+              x: nozW[0] + backW[0] * 0.25,
+              y: nozW[1] + backW[1] * 0.25,
+              z: nozW[2] + backW[2] * 0.25,
+              vx: backW[0] * (isPl ? 9 : 6) + (Math.random() - 0.5) * 1.1,
+              vy: backW[1] * (isPl ? 9 : 6) + (isPl ? 0.35 : 0.7),
+              vz: backW[2] * (isPl ? 9 : 6) + (Math.random() - 0.5) * 1.1,
+              size: isPl ? (v.isBoosting ? 0.17 : 0.12) : (v.isBoosting ? 0.28 : 0.20),
+              grow: isPl ? 0.55 : 1.05,
+              life: isPl ? 0.22 : 0.32,
+              maxLife: isPl ? 0.22 : 0.32,
+              color: v.isBoosting ? [0.38, 0.88, 1.0] : [0.85, 0.90, 0.95],
+              alphaScale: isPl ? 0.32 : 0.55,
               unlit: v.isBoosting,
               isSphere: true,
-              gravity: -0.6,
+              gravity: -0.4,
             });
           }
         }
@@ -2564,13 +2576,20 @@
         });
       }
 
-      // 3. Destructible Supply Crates & Brick Towers
+      // 3. Destructible Textured Wooden Supply Crates (map.crateMesh with TEX.CRATE!)
+      const crateNorm = M.identity();
       for (let i = 0; i < this.map.crates.length; i++) {
         const c = this.map.crates[i];
         if (!c.alive) continue;
-        r.drawCube(c.x, c.y, c.z, c.sx, c.sy, c.sz, hexToRgb(c.color), {
-          flash: c.flash, bevel: 1.0,
-        });
+        if (this.map.crateMesh) {
+          r.drawMesh(this.map.crateMesh, M.trs(c.x, c.y, c.z, 0, 0, c.sx, c.sy, c.sz), {
+            normalMat: crateNorm, flash: c.flash, bevel: 0.35,
+          });
+        } else {
+          r.drawCube(c.x, c.y, c.z, c.sx, c.sy, c.sz, hexToRgb(c.color), {
+            flash: c.flash, bevel: 1.0,
+          });
+        }
       }
 
       // 4. Floating Glowing Aerial Flight Rings (skyRings)
@@ -2692,13 +2711,14 @@
       for (let i = 0; i < this.particles.length; i++) {
         const pt = this.particles[i];
         const alpha = clamp(pt.life / pt.maxLife, 0, 1);
+        const aScale = pt.alphaScale !== undefined ? pt.alphaScale : 0.85;
         if (pt.isSphere) {
           r.drawSphere(pt.x, pt.y, pt.z, pt.size, pt.color, {
-            unlit: pt.unlit, alpha: alpha * 0.85, bevel: 0, depthWrite: false, additive: pt.unlit,
+            unlit: pt.unlit, alpha: alpha * aScale, bevel: 0, depthWrite: false, additive: pt.unlit,
           });
         } else {
           r.drawCube(pt.x, pt.y, pt.z, pt.size, pt.size, pt.size, pt.color, {
-            unlit: pt.unlit, alpha, bevel: 0, depthWrite: false,
+            unlit: pt.unlit, alpha: alpha * (pt.alphaScale !== undefined ? pt.alphaScale : 1.0), bevel: 0, depthWrite: false,
           });
         }
       }
@@ -2761,41 +2781,67 @@
         this._drawFlightAttitudeHud(ctx, cx, cy, pv.body);
       }
 
-      // 4. Floating Vehicle Health Bars & Names (with Line-of-Sight check)
+      // 4. Floating Faction Badges, Health & Shield Bars (v4.0: vehicles keep native textured paint, badges distinguish teams!)
       for (let i = 0; i < this.vehicles.length; i++) {
         const v = this.vehicles[i];
         if (!v.alive || v === pv) continue;
         const p = v.body.pos;
         const dist = Math.hypot(p[0] - this.camPos[0], p[1] - this.camPos[1], p[2] - this.camPos[2]);
-        if (dist > 165) continue;
+        if (dist > 220) continue;
 
         const isAlly = (this.mode === 'team' && v.team === pv.team);
         if (!isAlly && !this.map.collider.hasLineOfSight(this.camPos, [p[0], p[1] + 1.2, p[2]])) continue;
 
-        const proj = this.renderer.projectToScreen(p[0], p[1] + v.body.boundingRadius * 0.72 + 1.2, p[2]);
+        const proj = this.renderer.projectToScreen(p[0], p[1] + v.body.boundingRadius * 0.72 + 1.4, p[2]);
         if (!proj.visible) continue;
 
-        const bw = clamp(76 - dist * 0.22, 42, 74);
+        const isTarget = (v.team === 'target');
+        const isTeamEnemy = (this.mode === 'team' && !isAlly);
+        const factionColor = isAlly
+          ? '#38bdf8'
+          : (isTarget ? '#facc15' : (isTeamEnemy ? '#fb7185' : '#f59e0b'));
+        const tagText = isAlly ? '友' : (isTarget ? '靶' : (isTeamEnemy ? '敌' : '赛'));
+
+        const bw = clamp(80 - dist * 0.18, 46, 78);
         const bh = 6;
         const bx = proj.x - bw * 0.5;
         const by = proj.y - 10;
 
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+        // Crisp dark backing + team-colored HP bar + shield strip
+        ctx.fillStyle = 'rgba(10, 16, 30, 0.84)';
+        ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
         const hpRatio = clamp(v.hp / Math.max(1, v.maxHp), 0, 1);
-        ctx.fillStyle = isAlly ? '#3b82f6' : (v.team === 'target' ? '#f59e0b' : '#ef4444');
+        ctx.fillStyle = factionColor;
         ctx.fillRect(bx, by, bw * hpRatio, bh);
 
         if (v.shieldMax > 0 && v.shield > 0) {
           const shRatio = clamp(v.shield / v.shieldMax, 0, 1);
-          ctx.fillStyle = '#38bdf8';
-          ctx.fillRect(bx, by - 4, bw * shRatio, 2.5);
+          ctx.fillStyle = '#7dd3fc';
+          ctx.fillRect(bx, by - 4.5, bw * shRatio, 2.5);
         }
 
-        ctx.font = '600 11px system-ui, sans-serif';
+        // Faction diamond badge + crisp nameplate
+        const label = `${v.name} · ${Math.round(dist)}m`;
+        ctx.font = '700 11px system-ui, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pillW = tw + 24;
+        const pillX = proj.x - pillW * 0.5;
+        const pillY = by - 22;
+
+        ctx.fillStyle = 'rgba(10, 16, 30, 0.76)';
+        ctx.fillRect(pillX, pillY, pillW, 15);
+        ctx.fillStyle = factionColor;
+        ctx.fillRect(pillX, pillY, 15, 15);
+
         ctx.textAlign = 'center';
-        ctx.fillStyle = isAlly ? '#93c5fd' : '#f8fafc';
-        ctx.fillText(`${v.name} · ${Math.round(dist)}m`, proj.x, by - 7);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 10px system-ui, sans-serif';
+        ctx.fillText(tagText, pillX + 7.5, pillY + 11);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = isAlly ? '#bae6fd' : '#f8fafc';
+        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.fillText(label, pillX + 19, pillY + 11.5);
       }
 
       // 5. Rocket Lock-On Diamond Bracket
@@ -3074,6 +3120,18 @@
         }
         ctx.closePath();
         ctx.stroke();
+      }
+
+      // Terraced ecological hills on minimap
+      if (this.map.def.hills) {
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.28)';
+        for (let i = 0; i < this.map.def.hills.length; i++) {
+          const h = this.map.def.hills[i];
+          const t0 = h.tiers && h.tiers[0];
+          if (t0) {
+            ctx.fillRect(toMx(h.x + t0.sx * 0.5), toMy(h.z + t0.sz * 0.5), t0.sx * scale, t0.sz * scale);
+          }
+        }
       }
 
       // Platforms, bridges & towers

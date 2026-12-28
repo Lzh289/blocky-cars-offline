@@ -1,4 +1,4 @@
-/* Blocky Cars v3.0 — 40 High-Detail Voxel Parts & Animated Multi-Modal Vehicle Renderer */
+/* Blocky Cars v4.0 — 40 Textured Voxel Parts, 6-Dir Orientation & Animated Multi-Modal Vehicle Renderer */
 (function (global) {
   'use strict';
 
@@ -18,22 +18,115 @@
     return v < min ? min : (v > max ? max : v);
   }
 
-  /* Math helpers delegating to window.BC_MATH with safe fallbacks */
-  function rotY90(x, z, rot) {
-    if (global.BC_MATH && global.BC_MATH.rotY90) return global.BC_MATH.rotY90(x, z, rot);
-    const r = ((rot || 0) % 4 + 4) % 4;
-    if (r === 1) return [z, -x];
-    if (r === 2) return [-x, -z];
-    if (r === 3) return [-z, x];
-    return [x, z];
+  /* Texture index constants synced with window.BC_TEXTURES.TEX */
+  function getTexTable() {
+    if (global.BC_TEXTURES && global.BC_TEXTURES.TEX) return global.BC_TEXTURES.TEX;
+    return {
+      NONE: -1,
+      STEEL: 0,
+      HEAVY_CAMO: 1,
+      WOOD: 2,
+      CARBON: 3,
+      HAZARD: 4,
+      TECH: 5,
+      TREAD: 6,
+      GRASS_TOP: 7,
+      GRASS_SIDE: 8,
+      DIRT_ROCK: 9,
+      ASPHALT: 10,
+      URBAN_WALL: 11,
+      NEON_GRID: 12,
+      CRATE: 13,
+      STONE_BRICK: 14,
+      GUNMETAL: 15,
+    };
   }
 
-  function rotToDirLocal(rot) {
-    if (global.BC_MATH && global.BC_MATH.rotToDirLocal) return global.BC_MATH.rotToDirLocal(rot);
-    const r = ((rot || 0) % 4 + 4) % 4;
-    if (r === 1) return [1, 0, 0];
-    if (r === 2) return [0, 0, -1];
-    if (r === 3) return [-1, 0, 0];
+  /* Authoritative fallback (texId, defaultColor) per DESIGN_SPEC.md §2.3 (also reads BC_DATA.getPartDef live) */
+  const PART_MATERIAL_DEFAULTS = {
+    // armor (6)
+    wood_block:        { texId: 2,  color: '#f4e3c9' },
+    carbon_frame:      { texId: 3,  color: '#cbd5e1' },
+    steel_block:       { texId: 0,  color: '#e2e8f0' },
+    reactive_armor:    { texId: 1,  color: '#d9e4cc' },
+    bumper:            { texId: 4,  color: '#f8fafc' },
+    neon_block:        { texId: 12, color: '#38bdf8' },
+    // shape (5)
+    slope_45:          { texId: 0,  color: '#e2e8f0' },
+    slope_inner:       { texId: 0,  color: '#d8e1ec' },
+    slope_outer:       { texId: 3,  color: '#dce4ef' },
+    wedge_nose:        { texId: 3,  color: '#eef2f6' },
+    bulletproof_glass: { texId: 5,  color: '#bae6fd' },
+    // drive (7)
+    offroad_wheel:     { texId: 6,  color: '#e2e8f0' },
+    race_wheel:        { texId: 6,  color: '#fecaca' },
+    monster_wheel:     { texId: 6,  color: '#fef08a' },
+    tank_tread:        { texId: 6,  color: '#cbd5e1' },
+    maglev_wheel:      { texId: 5,  color: '#bae6fd' },
+    hover_pad:         { texId: 5,  color: '#a5f3fc' },
+    mech_leg:          { texId: 4,  color: '#f1f5f9' },
+    // aero (7)
+    jet_engine:        { texId: 15, color: '#e2e8f0' },
+    afterburner:       { texId: 5,  color: '#bfdbfe' },
+    heli_rotor:        { texId: 15, color: '#f1f5f9' },
+    tail_rotor:        { texId: 4,  color: '#f8fafc' },
+    aero_wing:         { texId: 3,  color: '#f1f5f9' },
+    tail_fin:          { texId: 3,  color: '#fecaca' },
+    landing_gear:      { texId: 0,  color: '#e2e8f0' },
+    // weapon (9)
+    tank_turret:       { texId: 1,  color: '#e2e8f0' },
+    twin_cannon:       { texId: 15, color: '#f1f5f9' },
+    mg:                { texId: 15, color: '#e2e8f0' },
+    minigun:           { texId: 15, color: '#fde68a' },
+    sniper:            { texId: 5,  color: '#bae6fd' },
+    rocket_pod:        { texId: 4,  color: '#fecdd3' },
+    plasma:            { texId: 12, color: '#7dd3fc' },
+    flamer:            { texId: 4,  color: '#fed7aa' },
+    mortar:            { texId: 1,  color: '#e7e5e4' },
+    // utility (6)
+    core:              { texId: 4,  color: '#fde68a' },
+    shield_gen:        { texId: 12, color: '#7dd3fc' },
+    gyro:              { texId: 5,  color: '#ddd6fe' },
+    cooler:            { texId: 5,  color: '#a5f3fc' },
+    fuel_cell:         { texId: 4,  color: '#a7f3d0' },
+    repair_module:     { texId: 5,  color: '#bbf7d0' },
+  };
+
+  function resolvePartMaterial(partId, block) {
+    const def = (global.BC_DATA && global.BC_DATA.getPartDef) ? global.BC_DATA.getPartDef(partId) : null;
+    const fb = PART_MATERIAL_DEFAULTS[partId] || { texId: 0, color: '#e2e8f0' };
+    const texId = (def && def.texId !== undefined && def.texId !== null) ? def.texId : fb.texId;
+    const hex = (def && def.defaultColor) || fb.color || (block && block.c) || '#e2e8f0';
+    return { texId: texId, rgb: hexToRgb(hex) };
+  }
+
+  /* 6-Dir math helpers delegating to window.BC_MATH with exact fallbacks */
+  function normalizeDir(blockOrDir) {
+    if (global.BC_MATH && global.BC_MATH.normalizeDir) return global.BC_MATH.normalizeDir(blockOrDir);
+    if (typeof blockOrDir === 'number') {
+      const n = Math.floor(blockOrDir);
+      return (n >= 0 && n <= 5) ? n : (((n % 4) + 4) % 4);
+    }
+    if (blockOrDir && typeof blockOrDir === 'object') {
+      if (blockOrDir.dir !== undefined && blockOrDir.dir !== null) {
+        const d = Math.floor(blockOrDir.dir);
+        if (d >= 0 && d <= 5) return d;
+      }
+      if (blockOrDir.rot !== undefined && blockOrDir.rot !== null) {
+        return (((Math.floor(blockOrDir.rot) % 4) + 4) % 4);
+      }
+    }
+    return 0;
+  }
+
+  function dirToVecLocal(dir) {
+    if (global.BC_MATH && global.BC_MATH.dirToVecLocal) return global.BC_MATH.dirToVecLocal(dir);
+    const d = normalizeDir(dir);
+    if (d === 1) return [1, 0, 0];
+    if (d === 2) return [0, 0, -1];
+    if (d === 3) return [-1, 0, 0];
+    if (d === 4) return [0, 1, 0];
+    if (d === 5) return [0, -1, 0];
     return [0, 0, 1];
   }
 
@@ -64,6 +157,17 @@
     return qMul(qMul(qy, qx), qz);
   }
 
+  function dirToQuatLocal(dir) {
+    if (global.BC_MATH && global.BC_MATH.dirToQuatLocal) return global.BC_MATH.dirToQuatLocal(dir);
+    const d = normalizeDir(dir);
+    if (d === 1) return qFromAxisAngle([0, 1, 0], Math.PI * 0.5);
+    if (d === 2) return qFromAxisAngle([0, 1, 0], Math.PI);
+    if (d === 3) return qFromAxisAngle([0, 1, 0], -Math.PI * 0.5);
+    if (d === 4) return qFromAxisAngle([1, 0, 0], -Math.PI * 0.5);
+    if (d === 5) return qFromAxisAngle([1, 0, 0], Math.PI * 0.5);
+    return [0, 0, 0, 1];
+  }
+
   function qRotVec(q, v) {
     if (global.BC_MATH && global.BC_MATH.Quat) return global.BC_MATH.Quat.rotateVec3(q, v);
     const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
@@ -86,9 +190,9 @@
     const yy = y * y2, yz = y * z2, zz = z * z2;
     const wx = w * x2, wy = w * y2, wz = w * z2;
     const m = new Float32Array(16);
-    m[0] = 1 - (yy + zz); m[1] = xy + wz; m[2] = xz - wy;
-    m[4] = xy - wz; m[5] = 1 - (xx + zz); m[6] = yz + wx;
-    m[8] = xz + wy; m[9] = yz - wx; m[10] = 1 - (xx + yy);
+    m[0] = 1 - (yy + zz); m[1] = xy + wz;       m[2] = xz - wy;
+    m[4] = xy - wz;       m[5] = 1 - (xx + zz); m[6] = yz + wx;
+    m[8] = xz + wy;       m[9] = yz - wx;       m[10] = 1 - (xx + yy);
     m[15] = 1;
     return m;
   }
@@ -108,353 +212,343 @@
     return m;
   }
 
-  /* Curated industrial sci-fi accent palette */
+  /* Curated accent & emissive colors (textured surfaces use higher brightness to avoid multiplying dark!) */
   const COL = {
-    iron:       [0.12, 0.16, 0.23],
-    darkSteel:  [0.21, 0.27, 0.35],
-    steel:      [0.36, 0.43, 0.52],
-    lightSteel: [0.62, 0.69, 0.78],
-    silver:     [0.82, 0.87, 0.92],
-    carbon:     [0.10, 0.12, 0.16],
-    rubber:     [0.09, 0.10, 0.13],
-    rubberDark: [0.05, 0.06, 0.08],
-    gold:       [0.95, 0.74, 0.16],
-    amber:      [0.98, 0.84, 0.22],
-    orange:     [0.98, 0.48, 0.12],
+    pure:       [1.00, 1.00, 1.00],
+    brightTint: [0.94, 0.96, 0.98],
+    metalTint:  [0.86, 0.90, 0.95],
+    tireTint:   [0.82, 0.85, 0.89],
+    iron:       [0.14, 0.18, 0.25],
+    darkSteel:  [0.24, 0.30, 0.38],
+    steel:      [0.42, 0.49, 0.58],
+    lightSteel: [0.70, 0.76, 0.84],
+    silver:     [0.86, 0.90, 0.95],
+    carbon:     [0.16, 0.19, 0.24],
+    rubberDark: [0.10, 0.12, 0.15],
+    gold:       [0.96, 0.76, 0.18],
+    amber:      [0.99, 0.85, 0.24],
+    orange:     [0.98, 0.50, 0.14],
     red:        [0.96, 0.26, 0.30],
-    crimson:    [0.78, 0.14, 0.20],
-    cyan:       [0.14, 0.86, 0.98],
-    iceBlue:    [0.58, 0.90, 1.00],
-    electric:   [0.26, 0.62, 1.00],
-    plasma:     [0.44, 0.88, 1.00],
-    violet:     [0.64, 0.36, 0.98],
-    green:      [0.18, 0.88, 0.46],
-    emerald:    [0.10, 0.78, 0.42],
-    white:      [0.97, 0.98, 1.00],
-    skin:       [0.95, 0.76, 0.60],
-    visor:      [0.12, 0.82, 0.96],
-    glassBlue:  [0.54, 0.84, 0.98],
-    woodDark:   [0.44, 0.28, 0.15],
+    cyan:       [0.16, 0.88, 0.99],
+    iceBlue:    [0.64, 0.92, 1.00],
+    electric:   [0.28, 0.65, 1.00],
+    plasma:     [0.46, 0.90, 1.00],
+    violet:     [0.66, 0.40, 0.99],
+    green:      [0.20, 0.90, 0.48],
+    emerald:    [0.14, 0.80, 0.44],
+    white:      [0.98, 0.99, 1.00],
+    skin:       [0.96, 0.77, 0.61],
+    visor:      [0.14, 0.84, 0.98],
+    glassBlue:  [0.58, 0.86, 0.99],
   };
 
-  /* Local block coordinate cursor supporting block origin, rot (0..3), and flip (Y mirror) */
-  function makeCursor(mb, ox, oy, oz, rot, flip) {
-    const r = ((rot || 0) % 4 + 4) % 4;
+  /* Canonical local cursor: emits textured/untextured primitives in canonical +Z forward space */
+  function makeCanonicalCursor(mb, flip) {
     const fl = Boolean(flip);
     const fy = fl ? -1 : 1;
-    const swapXZ = (r % 2) === 1;
-
-    function pt(lx, ly, lz) {
-      const p = rotY90(lx, lz, r);
-      return [ox + p[0], oy + ly * fy, oz + p[1]];
-    }
-
-    function mapAxis(ax) {
-      if (!swapXZ || ax === 'y') return ax;
-      return ax === 'x' ? 'z' : 'x';
-    }
 
     return {
-      pt: pt,
+      tex: function (texId) {
+        mb.setTex(texId);
+        return this;
+      },
       box: function (lx, ly, lz, sx, sy, sz, rgb, emit, uv) {
-        const c = pt(lx, ly, lz);
-        mb.box(c[0], c[1], c[2], swapXZ ? sz : sx, sy, swapXZ ? sx : sz, rgb, emit || 0, uv);
+        mb.box(lx, ly * fy, lz, sx, sy, sz, rgb, emit || 0, uv);
       },
       cyl: function (lx, ly, lz, radius, length, segs, axis, rgb, emit) {
-        const c = pt(lx, ly, lz);
-        mb.cylinder(c[0], c[1], c[2], radius, length, segs || 10, mapAxis(axis || 'y'), rgb, emit || 0);
+        mb.cylinder(lx, ly * fy, lz, radius, length, segs || 10, axis || 'y', rgb, emit || 0);
       },
       torus: function (lx, ly, lz, radius, tubeR, segs, axis, rgb, emit) {
-        const c = pt(lx, ly, lz);
-        mb.torusRing(c[0], c[1], c[2], radius, tubeR, segs || 16, mapAxis(axis || 'y'), rgb, emit === undefined ? 0.85 : emit);
+        mb.torusRing(lx, ly * fy, lz, radius, tubeR, segs || 16, axis || 'y', rgb, emit === undefined ? 0.85 : emit);
       },
       slope: function (lx, ly, lz, sx, sy, sz, rgb, subRot, subFlip, emit) {
-        const c = pt(lx, ly, lz);
-        const totalRot = (r + (subRot || 0)) % 4;
-        const totalFlip = fl !== Boolean(subFlip);
-        mb.slope(c[0], c[1], c[2], sx, sy, sz, rgb, totalRot, totalFlip, emit || 0);
+        mb.slope(lx, ly * fy, lz, sx, sy, sz, rgb, subRot || 0, fl !== Boolean(subFlip), emit || 0);
       },
       slopeInner: function (lx, ly, lz, sx, sy, sz, rgb, subRot, subFlip) {
-        const c = pt(lx, ly, lz);
-        const totalRot = (r + (subRot || 0)) % 4;
-        const totalFlip = fl !== Boolean(subFlip);
-        mb.slopeInner(c[0], c[1], c[2], sx, sy, sz, rgb, totalRot, totalFlip);
+        mb.slopeInner(lx, ly * fy, lz, sx, sy, sz, rgb, subRot || 0, fl !== Boolean(subFlip));
       },
       slopeOuter: function (lx, ly, lz, sx, sy, sz, rgb, subRot, subFlip) {
-        const c = pt(lx, ly, lz);
-        const totalRot = (r + (subRot || 0)) % 4;
-        const totalFlip = fl !== Boolean(subFlip);
-        mb.slopeOuter(c[0], c[1], c[2], sx, sy, sz, rgb, totalRot, totalFlip);
+        mb.slopeOuter(lx, ly * fy, lz, sx, sy, sz, rgb, subRot || 0, fl !== Boolean(subFlip));
       },
       wedgeNose: function (lx, ly, lz, sx, sy, sz, rgb, subRot, subFlip) {
-        const c = pt(lx, ly, lz);
-        const totalRot = (r + (subRot || 0)) % 4;
-        const totalFlip = fl !== Boolean(subFlip);
-        mb.wedgeNose(c[0], c[1], c[2], sx, sy, sz, rgb, totalRot, totalFlip);
+        mb.wedgeNose(lx, ly * fy, lz, sx, sy, sz, rgb, subRot || 0, fl !== Boolean(subFlip));
       },
     };
   }
 
   /* =========================================================================
    *  STATIC PART GEOMETRY BUILDERS (Armor, Shape, Aero Fixed, Utility Fixed)
+   *  Built in canonical +Z space while mb.setLocalTransform(x, y, z, qDir) is active!
    * ========================================================================= */
 
-  function buildStaticPart(mb, glassMb, partId, x, y, z, rot, flip, rgb) {
-    const c = makeCursor(mb, x, y, z, rot, flip);
-    const gc = glassMb ? makeCursor(glassMb, x, y, z, rot, flip) : null;
-    const dark = shadeRgb(rgb, 0.58);
-    const mid = shadeRgb(rgb, 0.80);
-    const hi = shadeRgb(rgb, 1.15);
+  function buildStaticPartCanonical(mb, glassMb, partId, flip, rgb, partTexId) {
+    const T = getTexTable();
+    const c = makeCanonicalCursor(mb, flip);
+    const gc = glassMb ? makeCanonicalCursor(glassMb, flip) : null;
+    const dark = shadeRgb(rgb, 0.78);
+    const hi = shadeRgb(rgb, 1.08);
+    const prevTex = mb.currentTexId;
+    const prevGlassTex = glassMb ? glassMb.currentTexId : -1;
+
+    let handled = true;
 
     switch (partId) {
       /* ---------------- 1. ARMOR (6 parts) ---------------- */
       case 'wood_block':
+        c.tex(T.WOOD);
         c.box(0, 0, 0, 0.98, 0.98, 0.98, rgb);
-        // Wood grain planks & cross-battens + corner metal brackets
-        c.box(0, 0.24, 0, 1.00, 0.08, 1.00, dark);
-        c.box(0, -0.24, 0, 1.00, 0.08, 1.00, dark);
-        c.box(0, 0, 0, 0.10, 1.00, 1.00, shadeRgb(rgb, 0.72));
-        c.box(0, 0, 0, 1.00, 1.00, 0.10, shadeRgb(rgb, 0.72));
-        // Corner nails/brackets
+        // Reinforced timber trim & corner iron brackets
+        c.tex(T.STEEL);
         [[-0.43, -0.43], [0.43, -0.43], [-0.43, 0.43], [0.43, 0.43]].forEach(function (p) {
-          c.box(p[0], 0.45, p[1], 0.14, 0.11, 0.14, COL.darkSteel);
-          c.box(p[0], -0.45, p[1], 0.14, 0.11, 0.14, COL.darkSteel);
+          c.box(p[0], 0.44, p[1], 0.14, 0.12, 0.14, COL.metalTint);
+          c.box(p[0], -0.44, p[1], 0.14, 0.12, 0.14, COL.metalTint);
         });
-        return true;
+        break;
 
       case 'carbon_frame':
-        // Lightweight carbon truss cube with recessed painted honeycomb core
-        c.box(0, 0, 0, 0.76, 0.76, 0.76, mid);
-        c.box(0, 0, 0, 0.84, 0.22, 0.84, rgb);
-        c.box(0, 0, 0, 0.22, 0.84, 0.84, rgb);
-        c.box(0, 0, 0, 0.84, 0.84, 0.22, rgb);
-        // 12 outer carbon struts
+        c.tex(T.CARBON);
+        c.box(0, 0, 0, 0.80, 0.80, 0.80, rgb);
+        c.box(0, 0, 0, 0.88, 0.24, 0.88, hi);
+        c.box(0, 0, 0, 0.24, 0.88, 0.88, hi);
+        c.box(0, 0, 0, 0.88, 0.88, 0.24, hi);
+        // 12 outer structural carbon rails
         [[-0.43, -0.43], [0.43, -0.43], [-0.43, 0.43], [0.43, 0.43]].forEach(function (p) {
-          c.box(p[0], 0, p[1], 0.14, 0.98, 0.14, COL.carbon);
-          c.box(0, p[0], p[1], 0.98, 0.14, 0.14, COL.carbon);
-          c.box(p[0], p[1], 0, 0.14, 0.14, 0.98, COL.carbon);
+          c.box(p[0], 0, p[1], 0.14, 0.98, 0.14, COL.brightTint);
+          c.box(0, p[0], p[1], 0.98, 0.14, 0.14, COL.brightTint);
+          c.box(p[0], p[1], 0, 0.14, 0.14, 0.98, COL.brightTint);
         });
-        // Titanium corner nodes
+        // Brushed titanium corner connectors
+        c.tex(T.STEEL);
         [[-0.44, 0.44], [0.44, 0.44], [-0.44, -0.44], [0.44, -0.44]].forEach(function (p) {
-          c.box(p[0], 0.44, p[1], 0.16, 0.16, 0.16, COL.lightSteel);
-          c.box(p[0], -0.44, p[1], 0.16, 0.16, 0.16, COL.lightSteel);
+          c.box(p[0], 0.44, p[1], 0.16, 0.16, 0.16, COL.pure);
+          c.box(p[0], -0.44, p[1], 0.16, 0.16, 0.16, COL.pure);
         });
-        return true;
+        break;
 
       case 'steel_block':
+        c.tex(T.STEEL);
         c.box(0, 0, 0, 0.98, 0.98, 0.98, rgb);
-        // Recessed seam plate on top & sides + 4 corner steel rivets
         c.box(0, 0.46, 0, 0.78, 0.08, 0.78, hi);
-        c.box(0, 0, 0.46, 0.76, 0.76, 0.08, mid);
-        c.box(0, 0, -0.46, 0.76, 0.76, 0.08, mid);
-        c.box(0.46, 0, 0, 0.08, 0.76, 0.76, mid);
-        c.box(-0.46, 0, 0, 0.08, 0.76, 0.76, mid);
+        c.box(0, 0, 0.46, 0.76, 0.76, 0.08, dark);
+        c.box(0, 0, -0.46, 0.76, 0.76, 0.08, dark);
+        c.box(0.46, 0, 0, 0.08, 0.76, 0.76, dark);
+        c.box(-0.46, 0, 0, 0.08, 0.76, 0.76, dark);
+        c.tex(T.NONE);
         [[-0.32, -0.32], [0.32, -0.32], [-0.32, 0.32], [0.32, 0.32]].forEach(function (p) {
           c.box(p[0], 0.50, p[1], 0.09, 0.04, 0.09, COL.silver);
         });
-        return true;
+        break;
 
       case 'reactive_armor':
-        // Heavy composite core + bolted ERA explosive reactive armor bricks + hazard band
-        c.box(0, 0, 0, 0.94, 0.94, 0.94, dark);
-        // Four side ERA layered reactive tiles
+        // Heavy tactical camo core + bolted ERA layered reactive tiles + gold locking bolts
+        c.tex(T.HEAVY_CAMO);
+        c.box(0, 0, 0, 0.94, 0.94, 0.94, COL.pure);
         c.box(0, 0.18, 0.49, 0.86, 0.36, 0.10, rgb);
-        c.box(0, -0.22, 0.49, 0.86, 0.34, 0.10, mid);
+        c.box(0, -0.22, 0.49, 0.86, 0.34, 0.10, dark);
         c.box(0, 0.18, -0.49, 0.86, 0.36, 0.10, rgb);
-        c.box(0, -0.22, -0.49, 0.86, 0.34, 0.10, mid);
+        c.box(0, -0.22, -0.49, 0.86, 0.34, 0.10, dark);
         c.box(0.49, 0.18, 0, 0.10, 0.36, 0.86, rgb);
-        c.box(0.49, -0.22, 0, 0.10, 0.34, 0.86, mid);
+        c.box(0.49, -0.22, 0, 0.10, 0.34, 0.86, dark);
         c.box(-0.49, 0.18, 0, 0.10, 0.36, 0.86, rgb);
-        c.box(-0.49, -0.22, 0, 0.10, 0.34, 0.86, mid);
-        // Top reinforced hatch plate & hazard accent bolts
-        c.box(0, 0.48, 0, 0.82, 0.10, 0.82, hi);
-        c.box(0, 0.0, 0, 1.02, 0.09, 1.02, COL.iron);
+        c.box(-0.49, -0.22, 0, 0.10, 0.34, 0.86, dark);
+        c.box(0, 0.48, 0, 0.82, 0.10, 0.82, COL.pure);
+        c.tex(T.GUNMETAL);
+        c.box(0, 0, 0, 1.02, 0.09, 1.02, COL.metalTint);
+        c.tex(T.NONE);
         [[-0.30, -0.30], [0.30, -0.30], [-0.30, 0.30], [0.30, 0.30]].forEach(function (p) {
           c.box(p[0], 0.53, p[1], 0.12, 0.05, 0.12, COL.gold);
         });
-        return true;
+        break;
 
       case 'bumper':
-        // Heavy front (+Z) ramming steel bullbar with yellow/black chevron hazard stripes & fog lights
-        c.box(0, 0, -0.16, 0.96, 0.82, 0.64, dark);
-        c.box(0, -0.02, 0.24, 1.04, 0.68, 0.44, COL.darkSteel);
-        // Reinforced front steel crash beam
-        c.box(0, -0.06, 0.48, 1.06, 0.44, 0.20, rgb);
-        // Alternating yellow-black hazard warning blocks across front
-        c.box(-0.34, -0.06, 0.58, 0.16, 0.24, 0.06, COL.amber, 0.18);
-        c.box(-0.17, -0.06, 0.58, 0.16, 0.24, 0.06, COL.iron);
-        c.box(0.00,  -0.06, 0.58, 0.16, 0.24, 0.06, COL.amber, 0.18);
-        c.box(0.17,  -0.06, 0.58, 0.16, 0.24, 0.06, COL.iron);
-        c.box(0.34,  -0.06, 0.58, 0.16, 0.24, 0.06, COL.amber, 0.18);
-        // Twin bullbar ram guards & glowing headlights
-        c.box(-0.32, 0.26, 0.42, 0.14, 0.30, 0.24, COL.lightSteel);
-        c.box(0.32,  0.26, 0.42, 0.14, 0.30, 0.24, COL.lightSteel);
-        c.box(-0.38, 0.24, 0.52, 0.14, 0.12, 0.06, COL.iceBlue, 0.85);
-        c.box(0.38,  0.24, 0.52, 0.14, 0.12, 0.06, COL.iceBlue, 0.85);
-        // Bottom skid plate slope
-        c.slope(0, -0.34, 0.34, 0.94, 0.24, 0.38, COL.steel, 0, true);
-        return true;
+        // Industrial steel rear chassis + bold full-color HAZARD stripe front ramming bullbar + LED lights
+        c.tex(T.GUNMETAL);
+        c.box(0, 0, -0.16, 0.96, 0.82, 0.64, COL.brightTint);
+        c.tex(T.STEEL);
+        c.box(0, -0.02, 0.22, 1.02, 0.68, 0.42, COL.brightTint);
+        c.tex(T.HAZARD);
+        c.box(0, -0.06, 0.48, 1.06, 0.44, 0.22, COL.pure, 0.08);
+        c.tex(T.STEEL);
+        c.box(-0.32, 0.26, 0.42, 0.14, 0.30, 0.24, COL.pure);
+        c.box(0.32,  0.26, 0.42, 0.14, 0.30, 0.24, COL.pure);
+        c.slope(0, -0.34, 0.34, 0.94, 0.24, 0.38, COL.metalTint, 0, true);
+        c.tex(T.NONE);
+        c.box(-0.38, 0.24, 0.53, 0.14, 0.12, 0.06, COL.iceBlue, 0.88);
+        c.box(0.38,  0.24, 0.53, 0.14, 0.12, 0.06, COL.iceBlue, 0.88);
+        break;
 
       case 'neon_block':
-        // High-luminance glowing neon core framed by dark obsidian rail housing
-        c.box(0, 0, 0, 0.86, 0.86, 0.86, rgb, 0.96);
-        // Glowing outer energy strip bands
-        c.box(0, 0, 0, 0.98, 0.24, 0.68, hi, 0.98);
-        c.box(0, 0, 0, 0.68, 0.24, 0.98, hi, 0.98);
-        c.box(0, 0, 0, 0.68, 0.98, 0.24, hi, 0.98);
-        // Sleek dark corner rails
+        // Glowing cyber NEON_GRID core framed by sleek carbon corner rails
+        c.tex(T.NEON_GRID);
+        c.box(0, 0, 0, 0.88, 0.88, 0.88, COL.pure, 0.94);
+        c.tex(T.NONE);
+        c.box(0, 0, 0, 0.98, 0.20, 0.66, rgb, 0.96);
+        c.box(0, 0, 0, 0.66, 0.20, 0.98, rgb, 0.96);
+        c.box(0, 0, 0, 0.66, 0.98, 0.20, rgb, 0.96);
+        c.tex(T.CARBON);
         [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]].forEach(function (p) {
-          c.box(p[0], 0, p[1], 0.12, 0.98, 0.12, COL.carbon);
-          c.box(0, p[0], p[1], 0.98, 0.12, 0.12, COL.carbon);
-          c.box(p[0], p[1], 0, 0.12, 0.12, 0.98, COL.carbon);
+          c.box(p[0], 0, p[1], 0.12, 0.98, 0.12, COL.brightTint);
+          c.box(0, p[0], p[1], 0.98, 0.12, 0.12, COL.brightTint);
+          c.box(p[0], p[1], 0, 0.12, 0.12, 0.98, COL.brightTint);
         });
-        return true;
+        break;
 
       /* ---------------- 2. SHAPE (5 parts) ---------------- */
       case 'slope_45':
+        c.tex(partTexId !== undefined ? partTexId : T.STEEL);
         c.slope(0, 0, 0, 0.98, 0.98, 0.98, rgb, 0, false);
-        // Subtle recessed rear/bottom armor rib
         c.box(0, -0.45, -0.36, 0.82, 0.10, 0.22, dark);
-        return true;
+        break;
 
       case 'slope_inner':
+        c.tex(partTexId !== undefined ? partTexId : T.STEEL);
         c.slopeInner(0, 0, 0, 0.98, 0.98, 0.98, rgb, 0, false);
-        return true;
+        break;
 
       case 'slope_outer':
+        c.tex(partTexId !== undefined ? partTexId : T.CARBON);
         c.slopeOuter(0, 0, 0, 0.98, 0.98, 0.98, rgb, 0, false);
-        return true;
+        break;
 
       case 'wedge_nose':
+        c.tex(partTexId !== undefined ? partTexId : T.CARBON);
         c.wedgeNose(0, 0, 0, 0.98, 0.98, 1.02, rgb, 0, false);
-        // Aerodynamic dorsal racing stripe & pitot nose probe accent
-        c.box(0, -0.36, 0.48, 0.14, 0.12, 0.14, COL.lightSteel);
-        c.box(0, -0.45, -0.10, 0.64, 0.10, 0.72, dark);
-        return true;
+        c.tex(T.STEEL);
+        c.box(0, -0.36, 0.48, 0.14, 0.12, 0.14, COL.pure);
+        c.box(0, -0.45, -0.10, 0.64, 0.10, 0.72, COL.metalTint);
+        break;
 
       case 'bulletproof_glass':
-        // Reinforced metallic frame in opaque hullMesh
-        c.box(0, -0.44, 0, 0.98, 0.12, 0.98, COL.darkSteel);
-        c.box(0, 0.44, 0, 0.98, 0.10, 0.98, COL.darkSteel);
+        // Sci-fi TECH / STEEL outer armor frame in opaque hullMesh
+        c.tex(T.TECH);
+        c.box(0, -0.44, 0, 0.98, 0.12, 0.98, rgb);
+        c.box(0, 0.44, 0, 0.98, 0.10, 0.98, rgb);
+        c.tex(T.STEEL);
         [[-0.44, -0.44], [0.44, -0.44], [-0.44, 0.44], [0.44, 0.44]].forEach(function (p) {
-          c.box(p[0], 0, p[1], 0.11, 0.96, 0.11, COL.steel);
+          c.box(p[0], 0, p[1], 0.11, 0.96, 0.11, COL.brightTint);
         });
-        // Translucent armored blue-tinted canopy batched separately into glassMesh!
+        // Translucent armored blue-tinted glass batched into glassMesh (untextured pure crystal)
         if (gc) {
-          gc.box(0, 0, 0, 0.88, 0.84, 0.88, COL.glassBlue, 0.22);
+          gc.tex(T.NONE);
+          gc.box(0, 0, 0, 0.88, 0.84, 0.88, COL.glassBlue, 0.24);
         } else {
-          // Single-block preview fallback
+          c.tex(T.NONE);
           c.box(0, 0, 0, 0.88, 0.84, 0.88, COL.glassBlue, 0.25);
         }
-        return true;
+        break;
 
       /* ---------------- 4. AERO STATIC (2 parts) ---------------- */
       case 'aero_wing':
-        // High-aspect swept airfoil wing (spans ±X = 2.6m) with aileron seam, pylon & nav lights
+        // High-aspect carbon fiber swept airfoil wing (2.56m span) + metal spar + aviation nav lights
+        c.tex(T.CARBON);
         c.box(0, 0, 0.04, 2.56, 0.16, 0.72, rgb);
-        // Streamlined leading-edge bevel (+Z)
         c.slope(0, 0, 0.50, 2.48, 0.16, 0.22, hi, 0, false);
-        // Tapered trailing-edge control surface / aileron (-Z)
-        c.box(0, -0.01, -0.40, 2.44, 0.10, 0.20, dark);
-        c.box(-0.75, 0.02, -0.34, 0.84, 0.12, 0.18, mid);
-        c.box(0.75,  0.02, -0.34, 0.84, 0.12, 0.18, mid);
-        // Root mounting spar & underwing hardpoint pylon
-        c.box(0, -0.02, 0.02, 0.56, 0.24, 0.86, COL.darkSteel);
-        c.box(0, -0.14, 0.06, 0.12, 0.16, 0.52, COL.steel);
-        // Wingtip winglets + aviation red (left +X? port=left=red, starboard=right=green!) nav lights
+        c.tex(T.STEEL);
+        c.box(0, -0.01, -0.40, 2.44, 0.10, 0.20, COL.metalTint);
+        c.box(-0.75, 0.02, -0.34, 0.84, 0.12, 0.18, COL.brightTint);
+        c.box(0.75,  0.02, -0.34, 0.84, 0.12, 0.18, COL.brightTint);
+        c.box(0, -0.02, 0.02, 0.56, 0.24, 0.86, COL.metalTint);
+        c.box(0, -0.14, 0.06, 0.12, 0.16, 0.52, COL.brightTint);
+        c.tex(T.CARBON);
         c.box(1.30, 0.09, -0.02, 0.08, 0.28, 0.62, hi);
         c.box(-1.30, 0.09, -0.02, 0.08, 0.28, 0.62, hi);
+        // Aviation port(left +X)=red, starboard(right -X)=green wingtip nav lights
+        c.tex(T.NONE);
         c.box(1.32, 0.04, 0.28, 0.10, 0.10, 0.14, COL.red, 0.95);
         c.box(-1.32, 0.04, 0.28, 0.10, 0.10, 0.14, COL.green, 0.95);
-        return true;
+        break;
 
       case 'tail_fin':
-        // Swept fighter vertical stabilizer (1.72m tall) + rudder + horizontal root stubs + top beacon
-        c.box(0, -0.38, 0, 0.54, 0.22, 0.94, COL.darkSteel);
-        // Horizontal tailplane root fins
-        c.box(0, -0.30, -0.08, 1.32, 0.12, 0.56, mid);
-        // Main swept vertical fin (tiered trapezoidal silhouette)
+        c.tex(T.STEEL);
+        c.box(0, -0.38, 0, 0.54, 0.22, 0.94, COL.metalTint);
+        c.tex(T.CARBON);
+        c.box(0, -0.30, -0.08, 1.32, 0.12, 0.56, COL.brightTint);
         c.box(0, 0.04, -0.12, 0.16, 0.72, 0.72, rgb);
         c.slope(0, 0.04, 0.36, 0.16, 0.72, 0.28, rgb, 0, false);
         c.box(0, 0.68, -0.22, 0.14, 0.64, 0.52, hi);
         c.slope(0, 0.68, 0.16, 0.14, 0.64, 0.26, hi, 0, false);
-        // Articulated rudder strip (-Z)
-        c.box(0, 0.36, -0.48, 0.12, 1.18, 0.16, dark);
-        // Aviation anti-collision red top strobe light
+        c.tex(T.GUNMETAL);
+        c.box(0, 0.36, -0.48, 0.12, 1.18, 0.16, COL.brightTint);
+        c.tex(T.NONE);
         c.box(0, 1.05, -0.26, 0.16, 0.14, 0.24, COL.red, 0.95);
-        return true;
+        break;
 
       /* ---------------- 6. UTILITY STATIC (4 parts) ---------------- */
       case 'core':
-        // Armored hero cockpit tub with integrated voxel pilot, roll cage & glass windshield
-        // Armored floor pan & side tubs
-        c.box(0, -0.38, 0, 0.98, 0.24, 0.98, rgb);
-        c.box(0, 0.04, -0.40, 0.96, 0.76, 0.20, dark);
+        // Signature armored cockpit tub with HAZARD trim, STEEL armor, crisp voxel pilot & glass windshield
+        c.tex(T.HAZARD);
+        c.box(0, -0.38, 0, 0.98, 0.24, 0.98, COL.pure);
+        c.tex(T.STEEL);
+        c.box(0, 0.04, -0.40, 0.96, 0.76, 0.20, rgb);
         c.box(0.42, -0.06, 0, 0.16, 0.44, 0.90, rgb);
         c.box(-0.42, -0.06, 0, 0.16, 0.44, 0.90, rgb);
-        // Dashboard & glowing holographic HUD display
-        c.box(0, -0.04, 0.40, 0.88, 0.46, 0.18, COL.iron);
+        c.tex(T.GUNMETAL);
+        c.box(0, -0.04, 0.40, 0.88, 0.46, 0.18, COL.brightTint);
+        // Roll cage bars
+        c.box(0.42, 0.32, -0.38, 0.10, 0.56, 0.10, COL.brightTint);
+        c.box(-0.42, 0.32, -0.38, 0.10, 0.56, 0.10, COL.brightTint);
+        c.box(0, 0.56, -0.38, 0.94, 0.10, 0.10, COL.brightTint);
+        c.tex(T.STEEL);
+        c.box(0.42, 0.38, 0.02, 0.09, 0.09, 0.74, COL.pure);
+        c.box(-0.42, 0.38, 0.02, 0.09, 0.09, 0.74, COL.pure);
+        // Untextured crisp glowing HUD + voxel pilot inside cockpit!
+        c.tex(T.NONE);
         c.box(0, 0.10, 0.30, 0.54, 0.16, 0.08, COL.cyan, 0.92);
         c.box(-0.24, 0.04, 0.49, 0.18, 0.10, 0.06, COL.amber, 0.85);
         c.box(0.24,  0.04, 0.49, 0.18, 0.10, 0.06, COL.amber, 0.85);
-        // Heavy roll cage bars
-        c.box(0.42, 0.32, -0.38, 0.10, 0.56, 0.10, COL.darkSteel);
-        c.box(-0.42, 0.32, -0.38, 0.10, 0.56, 0.10, COL.darkSteel);
-        c.box(0, 0.56, -0.38, 0.94, 0.10, 0.10, COL.darkSteel);
-        c.box(0.42, 0.38, 0.02, 0.09, 0.09, 0.74, COL.steel);
-        c.box(-0.42, 0.38, 0.02, 0.09, 0.09, 0.74, COL.steel);
-        // Cute blocky voxel pilot inside cockpit!
-        c.box(0, -0.04, -0.10, 0.44, 0.40, 0.30, COL.darkSteel); // flight suit torso
-        c.box(0, 0.02, 0.06, 0.28, 0.22, 0.06, COL.orange);      // harness vest
-        c.box(0, 0.30, -0.08, 0.36, 0.34, 0.34, COL.white);      // pilot helmet
-        c.box(0, 0.32, 0.10, 0.30, 0.14, 0.06, COL.visor, 0.75); // glowing visor goggles
+        c.box(0, -0.04, -0.10, 0.44, 0.40, 0.30, COL.darkSteel); // flight suit
+        c.box(0, 0.02, 0.06, 0.28, 0.22, 0.06, COL.orange);      // harness
+        c.box(0, 0.30, -0.08, 0.36, 0.34, 0.34, COL.white);      // helmet
+        c.box(0, 0.32, 0.10, 0.30, 0.14, 0.06, COL.visor, 0.78); // visor
         c.box(0, 0.18, 0.08, 0.22, 0.08, 0.06, COL.skin);        // chin
         // Translucent front armored windshield in glassMesh
         if (gc) {
-          gc.slope(0, 0.28, 0.32, 0.82, 0.38, 0.30, COL.glassBlue, 0, false, 0.22);
+          gc.tex(T.NONE);
+          gc.slope(0, 0.28, 0.32, 0.82, 0.38, 0.30, COL.glassBlue, 0, false, 0.24);
         } else {
           c.slope(0, 0.28, 0.32, 0.82, 0.38, 0.30, COL.glassBlue, 0, false, 0.25);
         }
-        return true;
+        break;
 
       case 'cooler':
-        // Cryogenic liquid nitrogen cooling module: frosted glowing blue canisters + stacked heatsink fins
-        c.box(0, -0.38, 0, 0.94, 0.22, 0.94, COL.darkSteel);
+        c.tex(T.TECH);
+        c.box(0, -0.38, 0, 0.94, 0.22, 0.94, rgb);
         c.box(0, 0.38, 0, 0.90, 0.18, 0.90, rgb);
-        // Stacked silver aluminum radiator fins
+        c.tex(T.STEEL);
         for (let fy = -0.22; fy <= 0.24; fy += 0.115) {
-          c.box(0, fy, 0, 0.94, 0.045, 0.94, COL.lightSteel);
+          c.box(0, fy, 0, 0.94, 0.045, 0.94, COL.pure);
         }
-        // Twin glowing liquid-nitrogen core cylinders
-        c.cyl(-0.22, 0, 0, 0.20, 0.86, 10, 'y', COL.iceBlue, 0.85);
-        c.cyl(0.22,  0, 0, 0.20, 0.86, 10, 'y', COL.cyan, 0.85);
-        // Top cryo exhaust fan ring
-        c.torus(0, 0.48, 0, 0.28, 0.055, 14, 'y', COL.iceBlue, 0.75);
-        return true;
+        c.tex(T.NONE);
+        c.cyl(-0.22, 0, 0, 0.20, 0.86, 10, 'y', COL.iceBlue, 0.86);
+        c.cyl(0.22,  0, 0, 0.20, 0.86, 10, 'y', COL.cyan, 0.86);
+        c.torus(0, 0.48, 0, 0.28, 0.055, 14, 'y', COL.iceBlue, 0.78);
+        break;
 
       case 'fuel_cell':
-        // High-energy triple-chamber glowing green/teal fuel battery pack
-        c.box(0, -0.40, 0, 0.96, 0.18, 0.96, COL.iron);
-        c.box(0, 0.40, 0, 0.96, 0.18, 0.96, rgb);
-        // Protective side busbars
-        c.box(-0.44, 0, 0, 0.10, 0.76, 0.78, COL.darkSteel);
-        c.box(0.44,  0, 0, 0.10, 0.76, 0.78, COL.darkSteel);
-        // 3 vertical energy cells glowing emerald-green
+        c.tex(T.HAZARD);
+        c.box(0, -0.40, 0, 0.96, 0.18, 0.96, COL.pure);
+        c.box(0, 0.40, 0, 0.96, 0.18, 0.96, COL.pure);
+        c.tex(T.GUNMETAL);
+        c.box(-0.44, 0, 0, 0.10, 0.76, 0.78, COL.brightTint);
+        c.box(0.44,  0, 0, 0.10, 0.76, 0.78, COL.brightTint);
+        c.tex(T.NONE);
         [-0.28, 0, 0.28].forEach(function (oz) {
           c.cyl(-0.18, 0, oz, 0.13, 0.74, 10, 'y', COL.green, 0.90);
           c.cyl(0.18,  0, oz, 0.13, 0.74, 10, 'y', COL.green, 0.90);
         });
-        // Center charge-level bar indicator on front/back
         c.box(0, 0.14, 0.46, 0.56, 0.10, 0.08, COL.cyan, 0.92);
         c.box(0, -0.06, 0.46, 0.56, 0.10, 0.08, COL.green, 0.92);
-        c.box(0, -0.24, 0.46, 0.56, 0.10, 0.08, COL.amber, 0.80);
-        return true;
+        c.box(0, -0.24, 0.46, 0.56, 0.10, 0.08, COL.amber, 0.82);
+        break;
 
       case 'repair_module':
-        // Field engineering repair unit: clean armored housing + glowing emerald medical/repair crosses + welder arm
+        c.tex(T.TECH);
         c.box(0, 0, 0, 0.94, 0.92, 0.94, rgb);
-        c.box(0, -0.40, 0, 1.00, 0.18, 1.00, COL.darkSteel);
-        // Glowing emerald crosses on top, front, back, left, right
+        c.tex(T.STEEL);
+        c.box(0, -0.40, 0, 1.00, 0.18, 1.00, COL.metalTint);
+        c.box(0.28, 0.56, -0.26, 0.14, 0.18, 0.14, COL.pure);
+        // Glowing emerald crosses on all 5 visible faces
+        c.tex(T.NONE);
         c.box(0, 0.48, 0, 0.54, 0.08, 0.18, COL.green, 0.94);
         c.box(0, 0.48, 0, 0.18, 0.08, 0.54, COL.green, 0.94);
         c.box(0, 0.06, 0.49, 0.48, 0.16, 0.06, COL.green, 0.94);
@@ -465,18 +559,22 @@
         c.box(0.49, 0.06, 0, 0.06, 0.48, 0.16, COL.green, 0.94);
         c.box(-0.49, 0.06, 0, 0.06, 0.16, 0.48, COL.green, 0.94);
         c.box(-0.49, 0.06, 0, 0.06, 0.48, 0.16, COL.green, 0.94);
-        // Compact folded welding emitter node
-        c.box(0.28, 0.56, -0.26, 0.14, 0.18, 0.14, COL.lightSteel);
-        c.box(0.28, 0.64, -0.14, 0.10, 0.08, 0.24, COL.cyan, 0.80);
-        return true;
+        c.box(0.28, 0.64, -0.14, 0.10, 0.08, 0.24, COL.cyan, 0.85);
+        break;
 
       default:
-        return false;
+        handled = false;
+        break;
     }
+
+    mb.setTex(prevTex);
+    if (glassMb) glassMb.setTex(prevGlassTex);
+    return handled;
   }
 
   /* =========================================================================
    *  DYNAMIC PART SUB-MESH BUILDERS (Drive, Aero Dynamic, 9 Weapons, Utility)
+   *  All sub-meshes built in canonical +Z forward space; oriented at runtime via dirQuat!
    * ========================================================================= */
 
   const DYNAMIC_PART_KINDS = {
@@ -505,23 +603,21 @@
     shield_gen:    'shield_gen',
   };
 
-  /* Build wheel/drive/aero/turret sub-builders into provided MeshBuilders (centered at each part's local pivot) */
-  function populateDynamicBuilders(partId, rgb, rot, flip, builders) {
+  function populateDynamicBuilders(partId, rgb, dir, dirQuat, flip, builders) {
+    const T = getTexTable();
     const mount = builders.mount;
     const spin = builders.spin;
     const yaw = builders.yaw;
     const pitch = builders.pitch;
 
-    const dark = shadeRgb(rgb, 0.56);
-    const mid = shadeRgb(rgb, 0.82);
-    const hi = shadeRgb(rgb, 1.16);
+    const dark = shadeRgb(rgb, 0.78);
+    const hi = shadeRgb(rgb, 1.08);
 
-    // Cursor for mount mesh (centered at block origin 0,0,0, baked with rot & flip)
-    const mc = makeCursor(mount, 0, 0, 0, rot, flip);
-    // Spin/yaw/pitch meshes are always built in canonical +Z forward local pivot space!
-    const sc = spin ? makeCursor(spin, 0, 0, 0, 0, false) : null;
-    const yc = yaw ? makeCursor(yaw, 0, 0, 0, 0, false) : null;
-    const pc = pitch ? makeCursor(pitch, 0, 0, 0, 0, false) : null;
+    // Every builder uses canonical +Z forward space; dirQuat handles all 6 directions cleanly!
+    const mc = makeCanonicalCursor(mount, flip);
+    const sc = spin ? makeCanonicalCursor(spin, false) : null;
+    const yc = yaw ? makeCanonicalCursor(yaw, false) : null;
+    const pc = pitch ? makeCanonicalCursor(pitch, false) : null;
 
     const meta = {
       pivotOffset: [0, 0, 0],
@@ -534,115 +630,134 @@
     switch (partId) {
       /* ---------------- 3. DRIVE (7 parts) ---------------- */
       case 'offroad_wheel': {
-        // Suspension strut + wishbone arm
-        mc.box(0, 0.34, 0, 0.56, 0.24, 0.44, COL.darkSteel);
-        mc.cyl(0, 0.22, 0, 0.10, 0.36, 8, 'y', COL.amber); // coil spring
-        mc.box(0, 0.08, 0, 0.72, 0.10, 0.16, COL.steel);   // axle housing
-        // Spinning knobby offroad tire + colored rim + lug nuts + red brake hub
-        sc.cyl(0, 0, 0, 0.48, 0.54, 12, 'x', COL.rubber);
-        sc.cyl(0, 0, 0, 0.30, 0.58, 10, 'x', COL.lightSteel);
-        sc.cyl(0, 0, 0, 0.17, 0.62, 8,  'x', rgb);
-        sc.cyl(0, 0, 0, 0.08, 0.65, 8,  'x', COL.red);
-        // 8 protruding rubber tread lugs around perimeter for crisp visible spin!
+        mc.tex(T.STEEL);
+        mc.box(0, 0.34, 0, 0.56, 0.24, 0.44, COL.metalTint);
+        mc.box(0, 0.08, 0, 0.72, 0.10, 0.16, COL.brightTint);
+        mc.tex(T.NONE);
+        mc.cyl(0, 0.22, 0, 0.10, 0.36, 8, 'y', COL.amber);
+        // Textured knobby rubber offroad tire + steel rim + crimson hub
+        sc.tex(T.TREAD);
+        sc.cyl(0, 0, 0, 0.48, 0.54, 12, 'x', COL.tireTint);
         for (let i = 0; i < 8; i++) {
           const a = (i / 8) * Math.PI * 2;
-          sc.box(0, Math.cos(a) * 0.48, Math.sin(a) * 0.48, 0.52, 0.10, 0.10, COL.rubberDark);
+          sc.box(0, Math.cos(a) * 0.48, Math.sin(a) * 0.48, 0.52, 0.10, 0.10, COL.metalTint);
         }
-        // Crossed rim spokes so wheel spin reads instantly
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0, 0.30, 0.58, 10, 'x', COL.pure);
+        sc.cyl(0, 0, 0, 0.17, 0.62, 8,  'x', rgb);
         sc.box(0, 0, 0, 0.61, 0.46, 0.09, rgb);
         sc.box(0, 0, 0, 0.61, 0.09, 0.46, rgb);
+        sc.tex(T.NONE);
+        sc.cyl(0, 0, 0, 0.08, 0.65, 8, 'x', COL.red);
         meta.pivotOffset = [0, -0.05, 0];
         return meta;
       }
 
       case 'race_wheel': {
-        // Low-profile carbon wishbone + gold race damper
-        mc.box(0, 0.36, 0, 0.64, 0.18, 0.40, COL.carbon);
+        mc.tex(T.CARBON);
+        mc.box(0, 0.36, 0, 0.64, 0.18, 0.40, COL.brightTint);
+        mc.tex(T.NONE);
         mc.cyl(0, 0.24, 0, 0.08, 0.28, 8, 'y', COL.gold);
-        // Wide slick racing tire + fluorescent/gold sidewall rings + 5-spoke rim + red brake caliper
-        sc.cyl(0, 0, 0, 0.45, 0.68, 14, 'x', COL.rubberDark);
-        sc.torus(0.32, 0, 0, 0.35, 0.038, 14, 'x', COL.amber, 0.45);
-        sc.torus(-0.32, 0, 0, 0.35, 0.038, 14, 'x', COL.amber, 0.45);
-        sc.cyl(0, 0, 0, 0.29, 0.70, 12, 'x', COL.iron);
-        sc.cyl(0, 0, 0, 0.12, 0.74, 8,  'x', COL.red, 0.25);
-        // Crisp star spokes
+        // Wide treaded race slicks + gold sidewall ring + painted 5-spoke rim
+        sc.tex(T.TREAD);
+        sc.cyl(0, 0, 0, 0.45, 0.68, 14, 'x', COL.tireTint);
+        sc.tex(T.GUNMETAL);
+        sc.cyl(0, 0, 0, 0.29, 0.70, 12, 'x', COL.brightTint);
+        sc.tex(T.STEEL);
         sc.box(0, 0, 0, 0.72, 0.52, 0.08, rgb);
         sc.box(0, 0, 0, 0.72, 0.08, 0.52, rgb);
+        sc.tex(T.NONE);
+        sc.torus(0.32, 0, 0, 0.35, 0.038, 14, 'x', COL.amber, 0.45);
+        sc.torus(-0.32, 0, 0, 0.35, 0.038, 14, 'x', COL.amber, 0.45);
+        sc.cyl(0, 0, 0, 0.12, 0.74, 8, 'x', COL.red, 0.28);
         meta.pivotOffset = [0, -0.04, 0];
         return meta;
       }
 
       case 'monster_wheel': {
-        // Heavy lifted twin-shock axle bridge
-        mc.box(0, 0.36, 0, 0.66, 0.26, 0.52, COL.darkSteel);
+        mc.tex(T.STEEL);
+        mc.box(0, 0.36, 0, 0.66, 0.26, 0.52, COL.metalTint);
+        mc.tex(T.NONE);
         mc.cyl(-0.18, 0.16, 0, 0.09, 0.52, 8, 'y', COL.orange);
         mc.cyl(0.18,  0.16, 0, 0.09, 0.52, 8, 'y', COL.orange);
-        // Massive monster truck tire (r = 0.72, width = 0.74) + deep lugs + beadlock rim
-        sc.cyl(0, 0, 0, 0.70, 0.74, 14, 'x', COL.rubber);
-        sc.cyl(0, 0, 0, 0.40, 0.78, 12, 'x', COL.steel);
-        sc.cyl(0, 0, 0, 0.26, 0.82, 10, 'x', rgb);
-        sc.cyl(0, 0, 0, 0.13, 0.86, 8,  'x', COL.gold);
+        // Massive monster truck tire + deep lugs + yellow beadlock rim
+        sc.tex(T.TREAD);
+        sc.cyl(0, 0, 0, 0.70, 0.74, 14, 'x', COL.tireTint);
         for (let i = 0; i < 10; i++) {
           const a = (i / 10) * Math.PI * 2;
-          sc.box(0, Math.cos(a) * 0.71, Math.sin(a) * 0.71, 0.72, 0.14, 0.14, COL.rubberDark);
+          sc.box(0, Math.cos(a) * 0.71, Math.sin(a) * 0.71, 0.72, 0.14, 0.14, COL.metalTint);
         }
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0, 0.40, 0.78, 12, 'x', COL.brightTint);
+        sc.cyl(0, 0, 0, 0.26, 0.82, 10, 'x', rgb);
         sc.box(0, 0, 0, 0.80, 0.68, 0.12, rgb);
         sc.box(0, 0, 0, 0.80, 0.12, 0.68, rgb);
+        sc.tex(T.NONE);
+        sc.cyl(0, 0, 0, 0.13, 0.86, 8, 'x', COL.gold);
         meta.pivotOffset = [0, -0.14, 0];
         return meta;
       }
 
       case 'tank_tread': {
-        // Heavy armored side skirt + upper mudguards + tread belt housing
-        mc.box(0, 0.32, 0, 0.94, 0.24, 1.06, rgb);
+        // Armored side skirt + rugged TREAD belt shell + 3 rotating steel roadwheels
+        mc.tex(T.HEAVY_CAMO);
+        mc.box(0, 0.32, 0, 0.94, 0.24, 1.06, COL.pure);
+        mc.tex(T.STEEL);
         mc.box(0, 0.42, 0, 0.84, 0.08, 0.98, hi);
-        mc.box(0, -0.06, 0, 0.84, 0.68, 1.08, COL.rubberDark);
-        // Angled front & rear track belt plates
-        mc.box(0, -0.40, 0, 0.88, 0.12, 0.94, COL.iron);
-        mc.box(0, 0.16, 0, 0.88, 0.10, 1.06, COL.darkSteel);
-        // Grouser cleats along track bottom
+        mc.tex(T.TREAD);
+        mc.box(0, -0.06, 0, 0.84, 0.68, 1.08, COL.tireTint);
+        mc.box(0, -0.40, 0, 0.88, 0.12, 0.94, COL.metalTint);
+        mc.box(0, 0.16, 0, 0.88, 0.10, 1.06, COL.metalTint);
+        mc.tex(T.GUNMETAL);
         [-0.36, -0.12, 0.12, 0.36].forEach(function (gz) {
-          mc.box(0, -0.46, gz, 0.90, 0.06, 0.09, COL.steel);
+          mc.box(0, -0.46, gz, 0.90, 0.06, 0.09, COL.brightTint);
         });
-        // Individual toothed roadwheel (drawn at 3 axle stations in drawVehicleVisuals!)
-        sc.cyl(0, 0, 0, 0.22, 0.90, 10, 'x', COL.steel);
+        // Individual toothed roadwheel (drawn at 3 axle stations)
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0, 0.22, 0.90, 10, 'x', COL.brightTint);
         sc.cyl(0, 0, 0, 0.12, 0.94, 8,  'x', rgb);
-        sc.box(0, 0, 0, 0.92, 0.38, 0.07, COL.lightSteel);
-        sc.box(0, 0, 0, 0.92, 0.07, 0.38, COL.lightSteel);
+        sc.box(0, 0, 0, 0.92, 0.38, 0.07, COL.pure);
+        sc.box(0, 0, 0, 0.92, 0.07, 0.38, COL.pure);
         meta.pivotOffset = [0, -0.12, 0];
         return meta;
       }
 
       case 'maglev_wheel': {
-        // Armored magnetic shroud arch + electromagnetic induction coils + cooling fins
+        mc.tex(T.TECH);
         mc.box(0, 0.34, 0, 0.72, 0.26, 0.84, rgb);
-        mc.box(0, 0.12, 0.38, 0.68, 0.48, 0.16, COL.darkSteel);
-        mc.box(0, 0.12, -0.38, 0.68, 0.48, 0.16, COL.darkSteel);
-        mc.box(0.32, 0.08, 0, 0.12, 0.56, 0.76, mid);
-        mc.box(-0.32, 0.08, 0, 0.12, 0.56, 0.76, mid);
-        // Side glowing cyan coil strips
-        mc.box(0.39, 0.20, 0, 0.05, 0.12, 0.58, COL.cyan, 0.92);
-        mc.box(-0.39, 0.20, 0, 0.05, 0.12, 0.58, COL.cyan, 0.92);
-        // Spinning internal glowing cyan maglev flywheel ring!
-        sc.torus(0, 0, 0, 0.36, 0.075, 16, 'x', COL.cyan, 0.95);
-        sc.cyl(0, 0, 0, 0.16, 0.46, 10, 'x', COL.iron);
-        sc.box(0, 0, 0, 0.10, 0.64, 0.10, COL.iceBlue, 0.90);
-        sc.box(0, 0, 0, 0.10, 0.10, 0.64, COL.iceBlue, 0.90);
+        mc.box(0.32, 0.08, 0, 0.12, 0.56, 0.76, rgb);
+        mc.box(-0.32, 0.08, 0, 0.12, 0.56, 0.76, rgb);
+        mc.tex(T.GUNMETAL);
+        mc.box(0, 0.12, 0.38, 0.68, 0.48, 0.16, COL.brightTint);
+        mc.box(0, 0.12, -0.38, 0.68, 0.48, 0.16, COL.brightTint);
+        mc.tex(T.NONE);
+        mc.box(0.39, 0.20, 0, 0.05, 0.12, 0.58, COL.cyan, 0.94);
+        mc.box(-0.39, 0.20, 0, 0.05, 0.12, 0.58, COL.cyan, 0.94);
+        // Spinning glowing cyan maglev flywheel core
+        sc.tex(T.NONE);
+        sc.torus(0, 0, 0, 0.36, 0.075, 16, 'x', COL.cyan, 0.96);
+        sc.box(0, 0, 0, 0.10, 0.64, 0.10, COL.iceBlue, 0.92);
+        sc.box(0, 0, 0, 0.10, 0.10, 0.64, COL.iceBlue, 0.92);
+        sc.tex(T.GUNMETAL);
+        sc.cyl(0, 0, 0, 0.16, 0.46, 10, 'x', COL.brightTint);
         meta.pivotOffset = [0, -0.12, 0];
         return meta;
       }
 
       case 'hover_pad': {
-        // Octagonal armored anti-gravity thruster pad + 4 attitude vents + top cooling grill
+        mc.tex(T.TECH);
         mc.cyl(0, 0.12, 0, 0.56, 0.36, 8, 'y', rgb);
-        mc.cyl(0, 0.30, 0, 0.42, 0.14, 8, 'y', COL.darkSteel);
-        mc.cyl(0, -0.06, 0, 0.50, 0.18, 8, 'y', COL.iron);
-        // 4 corner vector exhaust louvers
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, 0.30, 0, 0.42, 0.14, 8, 'y', COL.brightTint);
+        mc.cyl(0, -0.06, 0, 0.50, 0.18, 8, 'y', COL.metalTint);
         [[-0.36, -0.36], [0.36, -0.36], [-0.36, 0.36], [0.36, 0.36]].forEach(function (p) {
-          mc.box(p[0], 0.16, p[1], 0.18, 0.24, 0.18, COL.steel);
-          mc.box(p[0], 0.29, p[1], 0.12, 0.05, 0.12, COL.cyan, 0.85);
+          mc.tex(T.STEEL);
+          mc.box(p[0], 0.16, p[1], 0.18, 0.24, 0.18, COL.brightTint);
+          mc.tex(T.NONE);
+          mc.box(p[0], 0.29, p[1], 0.12, 0.05, 0.12, COL.cyan, 0.90);
         });
-        // Spinning recessed anti-gravity vortex ring under the pad
+        // Spinning recessed anti-gravity vortex core
+        sc.tex(T.NONE);
         sc.torus(0, 0, 0, 0.38, 0.068, 16, 'y', COL.cyan, 0.96);
         sc.torus(0, -0.04, 0, 0.20, 0.055, 12, 'y', COL.electric, 0.96);
         sc.box(0, 0, 0, 0.72, 0.06, 0.09, COL.iceBlue, 0.92);
@@ -652,158 +767,187 @@
       }
 
       case 'mech_leg': {
-        // Hip ball-socket armor mounted on chassis
-        mc.box(0, 0.36, 0, 0.68, 0.28, 0.68, COL.darkSteel);
-        mc.cyl(0, 0.18, 0, 0.22, 0.56, 10, 'x', COL.steel);
+        mc.tex(T.GUNMETAL);
+        mc.box(0, 0.36, 0, 0.68, 0.28, 0.68, COL.brightTint);
+        mc.tex(T.STEEL);
+        mc.cyl(0, 0.18, 0, 0.22, 0.56, 10, 'x', COL.pure);
         // Upper thigh segment (yawMesh, pivot at hip [0, +0.18, 0], knee at [0, -0.44, 0])
-        yc.box(0, -0.20, 0.02, 0.42, 0.48, 0.44, rgb);
-        yc.box(0, -0.18, 0.24, 0.28, 0.36, 0.10, hi);
-        yc.cyl(0.24, -0.22, -0.06, 0.065, 0.40, 8, 'y', COL.gold); // hydraulic piston
+        yc.tex(T.HAZARD);
+        yc.box(0, -0.20, 0.02, 0.42, 0.48, 0.44, COL.pure);
+        yc.tex(T.STEEL);
+        yc.box(0, -0.18, 0.24, 0.28, 0.36, 0.10, rgb);
+        yc.tex(T.GUNMETAL);
+        yc.cyl(0, -0.44, 0, 0.18, 0.48, 10, 'x', COL.brightTint);
+        yc.tex(T.NONE);
+        yc.cyl(0.24, -0.22, -0.06, 0.065, 0.40, 8, 'y', COL.gold);
         yc.cyl(-0.24, -0.22, -0.06, 0.065, 0.40, 8, 'y', COL.gold);
-        yc.cyl(0, -0.44, 0, 0.18, 0.48, 10, 'x', COL.iron);        // knee joint drum
         // Lower shin & heavy dual-claw mech foot (pitchMesh, pivot at knee [0, 0, 0])
-        pc.box(0, -0.26, -0.04, 0.36, 0.52, 0.38, mid);
-        pc.box(0, -0.20, 0.16, 0.26, 0.40, 0.12, COL.darkSteel);   // shin guard
-        pc.box(0, -0.56, 0.06, 0.62, 0.22, 0.78, COL.iron);        // main armored foot
-        // Dual armored front toes + rear stabilizer heel + hazard toe light
-        pc.box(-0.18, -0.58, 0.46, 0.22, 0.16, 0.24, COL.steel);
-        pc.box(0.18,  -0.58, 0.46, 0.22, 0.16, 0.24, COL.steel);
-        pc.box(0, -0.58, -0.36, 0.36, 0.16, 0.22, COL.steel);
-        pc.box(0, -0.46, 0.44, 0.34, 0.08, 0.08, COL.amber, 0.85);
+        pc.tex(T.STEEL);
+        pc.box(0, -0.26, -0.04, 0.36, 0.52, 0.38, rgb);
+        pc.tex(T.HAZARD);
+        pc.box(0, -0.20, 0.16, 0.26, 0.40, 0.12, COL.pure);
+        pc.tex(T.GUNMETAL);
+        pc.box(0, -0.56, 0.06, 0.62, 0.22, 0.78, COL.brightTint);
+        pc.tex(T.STEEL);
+        pc.box(-0.18, -0.58, 0.46, 0.22, 0.16, 0.24, COL.metalTint);
+        pc.box(0.18,  -0.58, 0.46, 0.22, 0.16, 0.24, COL.metalTint);
+        pc.box(0, -0.58, -0.36, 0.36, 0.16, 0.22, COL.metalTint);
+        pc.tex(T.NONE);
+        pc.box(0, -0.46, 0.44, 0.34, 0.08, 0.08, COL.amber, 0.86);
         meta.pivotOffset = [0, 0.18, 0];
         return meta;
       }
 
       /* ---------------- 4. AERO DYNAMIC (5 parts) ---------------- */
       case 'jet_engine': {
-        // Turbojet pod: intake at +Z, thruster nozzle at -Z, thrust toward +Z
+        // Canonical: intake at +Z, exhaust nozzle at -Z, thrust along +Z (transformed via dirQuat to all 6 dirs!)
+        mc.tex(T.GUNMETAL);
         mc.cyl(0, 0, 0.04, 0.42, 0.86, 12, 'z', rgb);
-        mc.box(0, 0.34, 0.02, 0.32, 0.22, 0.72, COL.darkSteel);    // top mounting pylon
-        mc.box(0, -0.34, 0.02, 0.32, 0.22, 0.72, COL.darkSteel);
-        // Silver front intake lip + central inlet cone (+Z)
-        mc.torus(0, 0, 0.46, 0.38, 0.055, 14, 'z', COL.silver, 0.08);
-        mc.cyl(0, 0, 0.44, 0.13, 0.20, 8, 'z', COL.lightSteel);
-        // Dark titanium converging exhaust nozzle (-Z) + glowing inner burner ring
-        mc.cyl(0, 0, -0.46, 0.33, 0.22, 12, 'z', COL.iron);
+        mc.tex(T.STEEL);
+        mc.box(0, 0.34, 0.02, 0.32, 0.22, 0.72, COL.metalTint);
+        mc.box(0, -0.34, 0.02, 0.32, 0.22, 0.72, COL.metalTint);
+        mc.torus(0, 0, 0.46, 0.38, 0.055, 14, 'z', COL.pure, 0.08);
+        mc.cyl(0, 0, 0.44, 0.13, 0.20, 8, 'z', COL.pure);
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, 0, -0.46, 0.33, 0.22, 12, 'z', COL.metalTint);
+        mc.tex(T.NONE);
         mc.torus(0, 0, -0.53, 0.25, 0.05, 12, 'z', COL.orange, 0.92);
-        // Spinning front intake turbine fan blades
-        sc.cyl(0, 0, 0, 0.12, 0.14, 8, 'z', COL.silver);
-        sc.box(0, 0, 0, 0.66, 0.09, 0.05, COL.lightSteel);
-        sc.box(0, 0, 0, 0.09, 0.66, 0.05, COL.lightSteel);
+        // Spinning front intake turbine fan
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0, 0.12, 0.14, 8, 'z', COL.pure);
+        sc.box(0, 0, 0, 0.66, 0.09, 0.05, COL.brightTint);
+        sc.box(0, 0, 0, 0.09, 0.66, 0.05, COL.brightTint);
         meta.pivotOffset = [0, 0, 0.36];
-        const np = rotY90(0, -0.56, rot);
-        meta.nozzleOffset = [np[0], 0, np[1]];
-        meta.thrustDirLocal = rotToDirLocal(rot);
+        meta.nozzleOffset = qRotVec(dirQuat, [0, 0, -0.56]);
+        meta.thrustDirLocal = dirToVecLocal(dir);
         return meta;
       }
 
       case 'afterburner': {
-        // Military stealth vectoring afterburner turbofan (longer, sharper, electric blue burner)
+        mc.tex(T.TECH);
         mc.cyl(0, 0, 0.04, 0.46, 0.94, 10, 'z', rgb);
-        mc.box(0, 0, 0.04, 0.88, 0.24, 0.82, mid);                 // side fairing strakes
-        mc.box(0, 0.38, 0.06, 0.36, 0.22, 0.78, COL.darkSteel);
-        // Twin side fuel feed conduits
-        mc.cyl(-0.46, 0.12, 0, 0.065, 0.78, 8, 'z', COL.gold);
-        mc.cyl(0.46,  0.12, 0, 0.065, 0.78, 8, 'z', COL.gold);
-        // Front intake shroud (+Z)
-        mc.torus(0, 0, 0.50, 0.42, 0.06, 14, 'z', COL.lightSteel, 0.1);
-        // Multi-petal vectoring titanium turkey-feather nozzle (-Z)
-        mc.cyl(0, 0, -0.50, 0.39, 0.26, 10, 'z', COL.darkSteel);
+        mc.box(0, 0, 0.04, 0.88, 0.24, 0.82, rgb);
+        mc.tex(T.STEEL);
+        mc.box(0, 0.38, 0.06, 0.36, 0.22, 0.78, COL.metalTint);
+        mc.torus(0, 0, 0.50, 0.42, 0.06, 14, 'z', COL.pure, 0.10);
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, 0, -0.50, 0.39, 0.26, 10, 'z', COL.brightTint);
         for (let i = 0; i < 6; i++) {
           const a = (i / 6) * Math.PI * 2;
-          mc.box(Math.cos(a) * 0.35, Math.sin(a) * 0.35, -0.54, 0.13, 0.13, 0.28, COL.iron);
+          mc.box(Math.cos(a) * 0.35, Math.sin(a) * 0.35, -0.54, 0.13, 0.13, 0.28, COL.metalTint);
         }
-        // Electric cyan afterburner flameholder ring
+        mc.tex(T.NONE);
+        mc.cyl(-0.46, 0.12, 0, 0.065, 0.78, 8, 'z', COL.gold);
+        mc.cyl(0.46,  0.12, 0, 0.065, 0.78, 8, 'z', COL.gold);
         mc.torus(0, 0, -0.60, 0.29, 0.055, 14, 'z', COL.cyan, 0.98);
         // Spinning 6-blade turbofan
+        sc.tex(T.NONE);
         sc.cyl(0, 0, 0, 0.14, 0.16, 8, 'z', COL.cyan, 0.55);
-        sc.box(0, 0, 0, 0.74, 0.09, 0.05, COL.silver);
-        sc.box(0, 0, 0, 0.09, 0.74, 0.05, COL.silver);
-        sc.box(0, 0, 0, 0.52, 0.52, 0.04, COL.lightSteel);
+        sc.tex(T.STEEL);
+        sc.box(0, 0, 0, 0.74, 0.09, 0.05, COL.pure);
+        sc.box(0, 0, 0, 0.09, 0.74, 0.05, COL.pure);
+        sc.box(0, 0, 0, 0.52, 0.52, 0.04, COL.brightTint);
         meta.pivotOffset = [0, 0, 0.40];
-        const np = rotY90(0, -0.64, rot);
-        meta.nozzleOffset = [np[0], 0, np[1]];
-        meta.thrustDirLocal = rotToDirLocal(rot);
+        meta.nozzleOffset = qRotVec(dirQuat, [0, 0, -0.64]);
+        meta.thrustDirLocal = dirToVecLocal(dir);
         return meta;
       }
 
       case 'heli_rotor': {
-        // Heavy gearbox housing + tall titanium rotor mast + swashplate linkage
+        mc.tex(T.GUNMETAL);
         mc.box(0, -0.26, 0, 0.78, 0.46, 0.84, rgb);
-        mc.box(0, -0.18, 0.44, 0.46, 0.24, 0.12, COL.iron);        // air intake grill
-        mc.cyl(0, 0.24, 0, 0.14, 0.68, 10, 'y', COL.steel);        // main mast
-        mc.cyl(0, 0.34, 0, 0.28, 0.10, 10, 'y', COL.darkSteel);    // swashplate
-        // Large 4-blade helicopter main rotor (5.4m wingspan!) with yellow warning tips
-        sc.cyl(0, 0.04, 0, 0.24, 0.20, 10, 'y', COL.darkSteel);
-        sc.cyl(0, 0.16, 0, 0.14, 0.10, 8,  'y', COL.gold);
-        // X-axis pair of blades
-        sc.box(0, 0, 0, 5.40, 0.06, 0.24, COL.iron);
+        mc.box(0, -0.18, 0.44, 0.46, 0.24, 0.12, COL.metalTint);
+        mc.tex(T.STEEL);
+        mc.cyl(0, 0.24, 0, 0.14, 0.68, 10, 'y', COL.pure);
+        mc.cyl(0, 0.34, 0, 0.28, 0.10, 10, 'y', COL.metalTint);
+        // Large 4-blade helicopter main rotor (5.4m wingspan!)
+        sc.tex(T.GUNMETAL);
+        sc.cyl(0, 0.04, 0, 0.24, 0.20, 10, 'y', COL.brightTint);
+        sc.box(0, 0, 0, 5.40, 0.06, 0.24, COL.brightTint);
+        sc.box(0, 0, 0, 0.24, 0.06, 5.40, COL.brightTint);
+        sc.tex(T.CARBON);
         sc.box(0, 0.02, -0.08, 4.60, 0.04, 0.08, rgb);
-        sc.box(2.50, 0.01, 0, 0.42, 0.07, 0.25, COL.amber, 0.55);
-        sc.box(-2.50, 0.01, 0, 0.42, 0.07, 0.25, COL.amber, 0.55);
-        // Z-axis pair of blades
-        sc.box(0, 0, 0, 0.24, 0.06, 5.40, COL.iron);
         sc.box(0.08, 0.02, 0, 0.08, 0.04, 4.60, rgb);
-        sc.box(0, 0.01, 2.50, 0.25, 0.07, 0.42, COL.amber, 0.55);
-        sc.box(0, 0.01, -2.50, 0.25, 0.07, 0.42, COL.amber, 0.55);
+        sc.tex(T.NONE);
+        sc.cyl(0, 0.16, 0, 0.14, 0.10, 8, 'y', COL.gold);
+        sc.box(2.50, 0.01, 0, 0.42, 0.07, 0.25, COL.amber, 0.58);
+        sc.box(-2.50, 0.01, 0, 0.42, 0.07, 0.25, COL.amber, 0.58);
+        sc.box(0, 0.01, 2.50, 0.25, 0.07, 0.42, COL.amber, 0.58);
+        sc.box(0, 0.01, -2.50, 0.25, 0.07, 0.42, COL.amber, 0.58);
         meta.pivotOffset = [0, 0.60, 0];
         return meta;
       }
 
       case 'tail_rotor': {
-        // Swept tail pylon + 90-deg gearbox + Fenestron-inspired protective half-ring
-        mc.box(0, -0.18, 0.08, 0.24, 0.58, 0.72, rgb);
-        mc.box(0, 0.22, -0.06, 0.20, 0.48, 0.44, hi);
-        mc.cyl(0.14, 0.14, -0.06, 0.14, 0.34, 8, 'x', COL.darkSteel);
-        mc.box(0, 0.48, -0.08, 0.16, 0.10, 0.24, COL.red, 0.92);   // tail strobe light
-        // High-speed 4-blade lateral tail rotor (1.56m diameter) with red/white tips
-        sc.cyl(0, 0, 0, 0.12, 0.14, 8, 'x', COL.silver);
-        sc.box(0, 0, 0, 0.05, 1.56, 0.14, COL.iron);
-        sc.box(0, 0, 0, 0.05, 0.14, 1.56, COL.iron);
+        mc.tex(T.HAZARD);
+        mc.box(0, -0.18, 0.08, 0.24, 0.58, 0.72, COL.pure);
+        mc.tex(T.STEEL);
+        mc.box(0, 0.22, -0.06, 0.20, 0.48, 0.44, rgb);
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0.14, 0.14, -0.06, 0.14, 0.34, 8, 'x', COL.brightTint);
+        mc.tex(T.NONE);
+        mc.box(0, 0.48, -0.08, 0.16, 0.10, 0.24, COL.red, 0.92);
+        // High-speed 4-blade lateral tail rotor (1.56m diameter)
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0, 0.12, 0.14, 8, 'x', COL.pure);
+        sc.tex(T.GUNMETAL);
+        sc.box(0, 0, 0, 0.05, 1.56, 0.14, COL.brightTint);
+        sc.box(0, 0, 0, 0.05, 0.14, 1.56, COL.brightTint);
+        sc.tex(T.NONE);
         sc.box(0, 0.68, 0, 0.06, 0.20, 0.15, COL.red, 0.65);
         sc.box(0, -0.68, 0, 0.06, 0.20, 0.15, COL.red, 0.65);
         sc.box(0, 0, 0.68, 0.06, 0.15, 0.20, COL.white, 0.45);
         sc.box(0, 0, -0.68, 0.06, 0.15, 0.20, COL.white, 0.45);
-        const tp = rotY90(0.32, -0.06, rot);
-        meta.pivotOffset = [tp[0], flip ? -0.14 : 0.14, tp[1]];
+        meta.pivotOffset = [0.32, flip ? -0.14 : 0.14, -0.06];
         return meta;
       }
 
       case 'landing_gear': {
-        // Belly landing gear bay frame & open hatch doors
+        mc.tex(T.STEEL);
         mc.box(0, 0.40, 0, 0.64, 0.16, 0.74, rgb);
-        mc.box(0.34, 0.24, 0, 0.06, 0.26, 0.64, COL.darkSteel);
-        mc.box(-0.34, 0.24, 0, 0.06, 0.26, 0.64, COL.darkSteel);
-        // Retractable oleo strut + twin aircraft rubber tires (pivots at y=+0.34)
-        sc.cyl(0, -0.26, 0, 0.075, 0.56, 8, 'y', COL.silver);
-        sc.box(0, -0.18, -0.10, 0.08, 0.34, 0.08, COL.steel);      // diagonal drag brace
-        sc.cyl(0, -0.54, 0, 0.06, 0.44, 8, 'x', COL.lightSteel);   // wheel axle
-        sc.cyl(-0.16, -0.54, 0, 0.24, 0.14, 10, 'x', COL.rubberDark);
-        sc.cyl(0.16,  -0.54, 0, 0.24, 0.14, 10, 'x', COL.rubberDark);
-        sc.cyl(-0.16, -0.54, 0, 0.11, 0.16, 8,  'x', COL.silver);
-        sc.cyl(0.16,  -0.54, 0, 0.11, 0.16, 8,  'x', COL.silver);
+        mc.tex(T.GUNMETAL);
+        mc.box(0.34, 0.24, 0, 0.06, 0.26, 0.64, COL.brightTint);
+        mc.box(-0.34, 0.24, 0, 0.06, 0.26, 0.64, COL.brightTint);
+        // Retractable oleo strut + twin treaded aircraft rubber tires
+        sc.tex(T.STEEL);
+        sc.cyl(0, -0.26, 0, 0.075, 0.56, 8, 'y', COL.pure);
+        sc.box(0, -0.18, -0.10, 0.08, 0.34, 0.08, COL.metalTint);
+        sc.cyl(0, -0.54, 0, 0.06, 0.44, 8, 'x', COL.pure);
+        sc.cyl(-0.16, -0.54, 0, 0.11, 0.16, 8, 'x', COL.pure);
+        sc.cyl(0.16,  -0.54, 0, 0.11, 0.16, 8, 'x', COL.pure);
+        sc.tex(T.TREAD);
+        sc.cyl(-0.16, -0.54, 0, 0.24, 0.14, 10, 'x', COL.tireTint);
+        sc.cyl(0.16,  -0.54, 0, 0.24, 0.14, 10, 'x', COL.tireTint);
         meta.pivotOffset = [0, 0.34, 0];
         return meta;
       }
 
       /* ---------------- 5. WEAPONS — ALL 9 TURRETS (9 parts) ---------------- */
       case 'tank_turret': {
-        // Armored turret ring base
-        mc.cyl(0, -0.36, 0, 0.48, 0.24, 12, 'y', COL.darkSteel);
-        // Yawing MBT wedge turret with bustle ammo rack, commander cupola, optics & radio whip
-        yc.box(0, 0.06, -0.06, 0.94, 0.54, 1.02, rgb);
-        yc.slope(0, 0.08, 0.52, 0.84, 0.44, 0.26, hi, 0, false);   // composite front cheek armor
-        yc.box(0, 0.10, -0.62, 0.78, 0.38, 0.24, dark);            // rear bustle rack
-        yc.cyl(-0.22, 0.38, -0.14, 0.18, 0.14, 8, 'y', mid);       // commander hatch
-        yc.box(0.24, 0.40, 0.18, 0.18, 0.18, 0.24, COL.iron);      // thermal optic sight
-        yc.box(0.24, 0.40, 0.31, 0.12, 0.10, 0.04, COL.green, 0.9);// sight lens
-        yc.box(-0.34, 0.72, -0.46, 0.04, 0.86, 0.04, COL.lightSteel); // radio antenna
-        // Pitching mantlet + bore evacuator barrel + double-baffle muzzle brake
-        pc.box(0, 0, 0.28, 0.42, 0.32, 0.26, COL.darkSteel);
-        pc.cyl(0, 0, 0.96, 0.115, 1.44, 10, 'z', COL.iron);
-        pc.cyl(0, 0, 0.82, 0.165, 0.34, 10, 'z', COL.steel);       // fume extractor bulge
-        pc.box(0, 0, 1.72, 0.30, 0.26, 0.26, COL.lightSteel);      // muzzle brake
-        pc.box(0, 0, 1.72, 0.33, 0.10, 0.12, COL.carbon);          // brake baffles
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.48, 0.24, 12, 'y', COL.brightTint);
+        // Heavy Camo MBT turret + optics + radio whip
+        yc.tex(T.HEAVY_CAMO);
+        yc.box(0, 0.06, -0.06, 0.94, 0.54, 1.02, COL.pure);
+        yc.slope(0, 0.08, 0.52, 0.84, 0.44, 0.26, COL.pure, 0, false);
+        yc.box(0, 0.10, -0.62, 0.78, 0.38, 0.24, COL.metalTint);
+        yc.cyl(-0.22, 0.38, -0.14, 0.18, 0.14, 8, 'y', COL.brightTint);
+        yc.tex(T.GUNMETAL);
+        yc.box(0.24, 0.40, 0.18, 0.18, 0.18, 0.24, COL.brightTint);
+        yc.tex(T.STEEL);
+        yc.box(-0.34, 0.72, -0.46, 0.04, 0.86, 0.04, COL.pure);
+        yc.tex(T.NONE);
+        yc.box(0.24, 0.40, 0.31, 0.12, 0.10, 0.04, COL.green, 0.92);
+        // Pitching gunmetal barrel + fume extractor + double-baffle muzzle brake
+        pc.tex(T.HEAVY_CAMO);
+        pc.box(0, 0, 0.28, 0.42, 0.32, 0.26, COL.pure);
+        pc.tex(T.GUNMETAL);
+        pc.cyl(0, 0, 0.96, 0.115, 1.44, 10, 'z', COL.brightTint);
+        pc.tex(T.STEEL);
+        pc.cyl(0, 0, 0.82, 0.165, 0.34, 10, 'z', COL.brightTint);
+        pc.box(0, 0, 1.72, 0.30, 0.26, 0.26, COL.pure);
+        pc.tex(T.NONE);
+        pc.box(0, 0, 1.72, 0.33, 0.10, 0.12, COL.carbon);
         meta.pivotOffset = [0, 0.12, 0.12];
         meta.muzzleOffset = [0, 0.12, 1.88];
         meta.recoilDist = 0.36;
@@ -811,21 +955,27 @@
       }
 
       case 'twin_cannon': {
-        mc.cyl(0, -0.36, 0, 0.50, 0.24, 12, 'y', COL.darkSteel);
-        // Wide heavy twin-cannon armored turret + dual ammo drums + center FCS tower
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.50, 0.24, 12, 'y', COL.brightTint);
+        yc.tex(T.GUNMETAL);
         yc.box(0, 0.08, -0.06, 1.06, 0.56, 0.94, rgb);
-        yc.box(0, 0.42, -0.04, 0.34, 0.22, 0.46, COL.iron);
-        yc.box(0, 0.44, 0.20, 0.24, 0.10, 0.05, COL.amber, 0.92);  // targeting rangefinder
-        yc.cyl(-0.36, 0.14, -0.58, 0.18, 0.28, 10, 'x', dark);
-        yc.cyl(0.36,  0.14, -0.58, 0.18, 0.28, 10, 'x', dark);
-        // Pitching twin parallel heavy barrels + linked mantlet & dual muzzle brakes
-        pc.box(0, 0, 0.24, 0.72, 0.30, 0.24, COL.darkSteel);
+        yc.tex(T.STEEL);
+        yc.box(0, 0.42, -0.04, 0.34, 0.22, 0.46, COL.metalTint);
+        yc.cyl(-0.36, 0.14, -0.58, 0.18, 0.28, 10, 'x', COL.metalTint);
+        yc.cyl(0.36,  0.14, -0.58, 0.18, 0.28, 10, 'x', COL.metalTint);
+        yc.tex(T.NONE);
+        yc.box(0, 0.44, 0.20, 0.24, 0.10, 0.05, COL.amber, 0.92);
+        pc.tex(T.GUNMETAL);
+        pc.box(0, 0, 0.24, 0.72, 0.30, 0.24, COL.brightTint);
         [-0.22, 0.22].forEach(function (bx) {
-          pc.cyl(bx, 0, 0.84, 0.105, 1.24, 10, 'z', COL.iron);
-          pc.cyl(bx, 0, 0.62, 0.135, 0.24, 10, 'z', COL.steel);
-          pc.box(bx, 0, 1.48, 0.24, 0.22, 0.22, COL.lightSteel);
+          pc.tex(T.GUNMETAL);
+          pc.cyl(bx, 0, 0.84, 0.105, 1.24, 10, 'z', COL.brightTint);
+          pc.tex(T.STEEL);
+          pc.cyl(bx, 0, 0.62, 0.135, 0.24, 10, 'z', COL.brightTint);
+          pc.box(bx, 0, 1.48, 0.24, 0.22, 0.22, COL.pure);
         });
-        pc.box(0, 0, 0.92, 0.42, 0.08, 0.14, COL.steel);           // barrel stabilizer tie
+        pc.tex(T.STEEL);
+        pc.box(0, 0, 0.92, 0.42, 0.08, 0.14, COL.brightTint);
         meta.pivotOffset = [0, 0.14, 0.10];
         meta.muzzleOffset = [0, 0.14, 1.62];
         meta.recoilDist = 0.30;
@@ -833,19 +983,24 @@
       }
 
       case 'mg': {
-        mc.cyl(0, -0.36, 0, 0.38, 0.24, 10, 'y', COL.darkSteel);
-        // Compact light turret cradle + side ammo box
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.38, 0.24, 10, 'y', COL.brightTint);
+        yc.tex(T.GUNMETAL);
         yc.box(0, 0.02, -0.04, 0.66, 0.40, 0.66, rgb);
-        yc.box(-0.42, 0.04, -0.02, 0.20, 0.28, 0.40, COL.emerald); // ammo feed crate
-        yc.box(0.38, 0.04, -0.02, 0.12, 0.22, 0.32, dark);
-        // Pitching twin-barrel light machine gun + holo sight + flash hiders
-        pc.box(0, 0, 0.16, 0.46, 0.24, 0.36, COL.darkSteel);
-        pc.box(0, 0.20, 0.10, 0.14, 0.14, 0.20, COL.iron);
-        pc.box(0, 0.20, 0.21, 0.09, 0.08, 0.04, COL.cyan, 0.85);
+        yc.box(0.38, 0.04, -0.02, 0.12, 0.22, 0.32, COL.metalTint);
+        yc.tex(T.HEAVY_CAMO);
+        yc.box(-0.42, 0.04, -0.02, 0.20, 0.28, 0.40, COL.pure); // camo ammo box
+        pc.tex(T.GUNMETAL);
+        pc.box(0, 0, 0.16, 0.46, 0.24, 0.36, COL.brightTint);
+        pc.box(0, 0.20, 0.10, 0.14, 0.14, 0.20, COL.metalTint);
         [-0.14, 0.14].forEach(function (bx) {
-          pc.cyl(bx, 0, 0.62, 0.06, 0.84, 8, 'z', COL.iron);
-          pc.cyl(bx, 0, 1.02, 0.08, 0.12, 8, 'z', COL.lightSteel);
+          pc.tex(T.GUNMETAL);
+          pc.cyl(bx, 0, 0.62, 0.06, 0.84, 8, 'z', COL.brightTint);
+          pc.tex(T.STEEL);
+          pc.cyl(bx, 0, 1.02, 0.08, 0.12, 8, 'z', COL.pure);
         });
+        pc.tex(T.NONE);
+        pc.box(0, 0.20, 0.21, 0.09, 0.08, 0.04, COL.cyan, 0.88);
         meta.pivotOffset = [0, 0.10, 0.08];
         meta.muzzleOffset = [0, 0.10, 1.12];
         meta.recoilDist = 0.09;
@@ -853,21 +1008,27 @@
       }
 
       case 'minigun': {
-        mc.cyl(0, -0.36, 0, 0.44, 0.24, 10, 'y', COL.darkSteel);
-        // Heavy electric motor housing + large rear cylindrical ammo drum
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.44, 0.24, 10, 'y', COL.brightTint);
+        yc.tex(T.GUNMETAL);
         yc.box(0, 0.06, -0.10, 0.78, 0.50, 0.70, rgb);
-        yc.cyl(0, 0.08, -0.52, 0.32, 0.42, 10, 'x', COL.darkSteel);
-        yc.box(0, 0.34, -0.10, 0.52, 0.10, 0.46, COL.steel);
-        // Pitching shroud collar & glowing heated clamp band
-        pc.box(0, 0, 0.18, 0.48, 0.42, 0.28, COL.darkSteel);
-        pc.torus(0, 0, 0.96, 0.19, 0.045, 12, 'z', COL.orange, 0.65);
-        // Spinning 6-barrel rotary Gatling cluster (in spinMesh!)
-        sc.cyl(0, 0, 0.56, 0.07, 0.98, 8, 'z', COL.steel);         // center shaft
-        sc.cyl(0, 0, 0.76, 0.20, 0.08, 10, 'z', COL.lightSteel);   // barrel spacer disc
-        sc.cyl(0, 0, 1.12, 0.20, 0.08, 10, 'z', COL.lightSteel);   // front clamp disc
+        yc.tex(T.HAZARD);
+        yc.cyl(0, 0.08, -0.52, 0.32, 0.42, 10, 'x', COL.pure); // yellow/black rotary ammo drum
+        yc.tex(T.STEEL);
+        yc.box(0, 0.34, -0.10, 0.52, 0.10, 0.46, COL.brightTint);
+        pc.tex(T.GUNMETAL);
+        pc.box(0, 0, 0.18, 0.48, 0.42, 0.28, COL.brightTint);
+        pc.tex(T.NONE);
+        pc.torus(0, 0, 0.96, 0.19, 0.045, 12, 'z', COL.orange, 0.68);
+        // Spinning 6-barrel rotary cluster
+        sc.tex(T.STEEL);
+        sc.cyl(0, 0, 0.56, 0.07, 0.98, 8, 'z', COL.brightTint);
+        sc.cyl(0, 0, 0.76, 0.20, 0.08, 10, 'z', COL.pure);
+        sc.cyl(0, 0, 1.12, 0.20, 0.08, 10, 'z', COL.pure);
+        sc.tex(T.GUNMETAL);
         for (let i = 0; i < 6; i++) {
           const a = (i / 6) * Math.PI * 2;
-          sc.cyl(Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.72, 0.042, 1.06, 6, 'z', COL.iron);
+          sc.cyl(Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.72, 0.042, 1.06, 6, 'z', COL.brightTint);
         }
         meta.pivotOffset = [0, 0.10, 0.08];
         meta.muzzleOffset = [0, 0.10, 1.38];
@@ -876,21 +1037,28 @@
       }
 
       case 'sniper': {
-        mc.cyl(0, -0.36, 0, 0.42, 0.24, 10, 'y', COL.darkSteel);
-        // Sleek railgun receiver + rear capacitor bank + high-mag cyan optic scope
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.42, 0.24, 10, 'y', COL.brightTint);
+        yc.tex(T.TECH);
         yc.box(0, 0.06, -0.10, 0.70, 0.46, 0.92, rgb);
-        yc.box(0, 0.10, -0.58, 0.52, 0.32, 0.26, COL.darkSteel);
+        yc.tex(T.GUNMETAL);
+        yc.box(0, 0.10, -0.58, 0.52, 0.32, 0.26, COL.brightTint);
+        yc.cyl(0, 0.40, 0.04, 0.11, 0.52, 8, 'z', COL.brightTint);
+        yc.tex(T.NONE);
         yc.box(0, 0.12, -0.72, 0.34, 0.14, 0.06, COL.cyan, 0.95);
-        yc.cyl(0, 0.40, 0.04, 0.11, 0.52, 8, 'z', COL.iron);       // sniper scope
-        yc.cyl(0, 0.40, 0.31, 0.12, 0.06, 8, 'z', COL.cyan, 0.95); // scope lens
-        // Pitching extra-long dual-rail electromagnetic sniper barrel with glowing cyan plasma rail!
-        pc.box(0, 0, 0.26, 0.36, 0.28, 0.44, COL.darkSteel);
-        pc.box(-0.12, 0, 1.14, 0.09, 0.20, 1.72, COL.iron);        // left rail
-        pc.box(0.12,  0, 1.14, 0.09, 0.20, 1.72, COL.iron);        // right rail
-        pc.box(0, 0, 1.16, 0.10, 0.09, 1.66, COL.cyan, 0.98);      // glowing core magnetic rail
-        // Electromagnetic acceleration coil rings
+        yc.cyl(0, 0.40, 0.31, 0.12, 0.06, 8, 'z', COL.cyan, 0.95);
+        // Pitching extra-long dual-rail electromagnetic sniper barrel
+        pc.tex(T.TECH);
+        pc.box(0, 0, 0.26, 0.36, 0.28, 0.44, rgb);
+        pc.tex(T.GUNMETAL);
+        pc.box(-0.12, 0, 1.14, 0.09, 0.20, 1.72, COL.brightTint);
+        pc.box(0.12,  0, 1.14, 0.09, 0.20, 1.72, COL.brightTint);
+        pc.tex(T.NONE);
+        pc.box(0, 0, 1.16, 0.10, 0.09, 1.66, COL.cyan, 0.98);
         [0.64, 1.04, 1.44, 1.82].forEach(function (cz) {
-          pc.box(0, 0, cz, 0.32, 0.26, 0.08, COL.lightSteel);
+          pc.tex(T.STEEL);
+          pc.box(0, 0, cz, 0.32, 0.26, 0.08, COL.pure);
+          pc.tex(T.NONE);
           pc.box(0, 0, cz, 0.35, 0.10, 0.05, COL.iceBlue, 0.92);
         });
         meta.pivotOffset = [0, 0.14, 0.06];
@@ -900,20 +1068,26 @@
       }
 
       case 'rocket_pod': {
-        mc.cyl(0, -0.36, 0, 0.44, 0.24, 10, 'y', COL.darkSteel);
-        // Twin elevating trunnion yoke arms + target acquisition radar dish
-        yc.box(0, -0.14, 0, 0.78, 0.20, 0.54, dark);
-        yc.box(-0.44, 0.12, 0, 0.12, 0.52, 0.38, COL.steel);
-        yc.box(0.44,  0.12, 0, 0.12, 0.52, 0.38, COL.steel);
-        yc.cyl(0.48, 0.42, -0.10, 0.18, 0.08, 10, 'z', COL.lightSteel); // seeker radar dish
-        yc.box(0.48, 0.42, -0.04, 0.08, 0.08, 0.08, COL.red, 0.90);
-        // Pitching armored quad missile pod with 4 visible glowing red warhead tips!
-        pc.box(0, 0.04, 0, 0.78, 0.66, 0.88, rgb);
-        pc.box(0, 0.04, -0.45, 0.68, 0.56, 0.08, COL.iron);        // rear blast exhaust louvers
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.44, 0.24, 10, 'y', COL.brightTint);
+        yc.tex(T.STEEL);
+        yc.box(0, -0.14, 0, 0.78, 0.20, 0.54, COL.metalTint);
+        yc.box(-0.44, 0.12, 0, 0.12, 0.52, 0.38, COL.brightTint);
+        yc.box(0.44,  0.12, 0, 0.12, 0.52, 0.38, COL.brightTint);
+        yc.cyl(0.48, 0.42, -0.10, 0.18, 0.08, 10, 'z', COL.pure);
+        yc.tex(T.NONE);
+        yc.box(0.48, 0.42, -0.04, 0.08, 0.08, 0.08, COL.red, 0.92);
+        // Pitching HAZARD-striped quad missile pod + 4 red homing warheads
+        pc.tex(T.HAZARD);
+        pc.box(0, 0.04, 0, 0.78, 0.66, 0.88, COL.pure);
+        pc.tex(T.GUNMETAL);
+        pc.box(0, 0.04, -0.45, 0.68, 0.56, 0.08, COL.brightTint);
         [[-0.20, 0.18], [0.20, 0.18], [-0.20, -0.12], [0.20, -0.12]].forEach(function (p) {
-          pc.cyl(p[0], p[1], 0.44, 0.13, 0.14, 8, 'z', COL.iron);
+          pc.tex(T.GUNMETAL);
+          pc.cyl(p[0], p[1], 0.44, 0.13, 0.14, 8, 'z', COL.brightTint);
+          pc.tex(T.NONE);
           pc.cyl(p[0], p[1], 0.52, 0.105, 0.14, 8, 'z', COL.white);
-          pc.cyl(p[0], p[1], 0.60, 0.075, 0.10, 8, 'z', COL.red, 0.94); // glowing red homing seeker tip
+          pc.cyl(p[0], p[1], 0.60, 0.075, 0.10, 8, 'z', COL.red, 0.94);
         });
         meta.pivotOffset = [0, 0.16, 0];
         meta.muzzleOffset = [0, 0.16, 0.70];
@@ -922,16 +1096,19 @@
       }
 
       case 'plasma': {
-        mc.cyl(0, -0.36, 0, 0.44, 0.24, 12, 'y', COL.darkSteel);
-        // Sleek sci-fi armored plasma emitter turret + rear pulse battery
-        yc.box(0, 0.06, -0.08, 0.76, 0.46, 0.82, rgb);
-        yc.cyl(0, 0.12, -0.50, 0.24, 0.30, 10, 'z', COL.violet, 0.70);
+        mc.tex(T.TECH);
+        mc.cyl(0, -0.36, 0, 0.44, 0.24, 12, 'y', COL.brightTint);
+        yc.tex(T.NEON_GRID);
+        yc.box(0, 0.06, -0.08, 0.76, 0.46, 0.82, rgb, 0.25);
+        yc.tex(T.NONE);
+        yc.cyl(0, 0.12, -0.50, 0.24, 0.30, 10, 'z', COL.violet, 0.72);
         yc.box(-0.40, 0.08, -0.06, 0.10, 0.24, 0.54, COL.cyan, 0.88);
         yc.box(0.40,  0.08, -0.06, 0.10, 0.24, 0.54, COL.cyan, 0.88);
-        // Pitching twin-ring coaxial plasma accelerator barrel
-        pc.cyl(0, 0, 0.58, 0.12, 0.92, 10, 'z', COL.plasma, 0.96); // central plasma core tube
-        pc.box(-0.22, 0, 0.64, 0.08, 0.12, 0.96, COL.silver);      // side containment rails
-        pc.box(0.22,  0, 0.64, 0.08, 0.12, 0.96, COL.silver);
+        pc.tex(T.STEEL);
+        pc.box(-0.22, 0, 0.64, 0.08, 0.12, 0.96, COL.pure);
+        pc.box(0.22,  0, 0.64, 0.08, 0.12, 0.96, COL.pure);
+        pc.tex(T.NONE);
+        pc.cyl(0, 0, 0.58, 0.12, 0.92, 10, 'z', COL.plasma, 0.96);
         pc.torus(0, 0, 0.46, 0.24, 0.055, 14, 'z', COL.cyan, 0.95);
         pc.torus(0, 0, 0.86, 0.22, 0.052, 14, 'z', COL.electric, 0.95);
         pc.torus(0, 0, 1.18, 0.18, 0.048, 14, 'z', COL.iceBlue, 0.98);
@@ -942,18 +1119,23 @@
       }
 
       case 'flamer': {
-        mc.cyl(0, -0.36, 0, 0.42, 0.24, 10, 'y', COL.darkSteel);
-        // Twin pressurized bright orange napalm canisters + industrial frame
-        yc.box(0, 0.02, -0.06, 0.58, 0.42, 0.68, dark);
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.36, 0, 0.42, 0.24, 10, 'y', COL.brightTint);
+        yc.tex(T.HAZARD);
+        yc.box(0, 0.02, -0.06, 0.58, 0.42, 0.68, COL.pure);
+        yc.tex(T.NONE);
         yc.cyl(-0.34, 0.10, -0.10, 0.18, 0.72, 10, 'z', COL.orange);
         yc.cyl(0.34,  0.10, -0.10, 0.18, 0.72, 10, 'z', COL.orange);
-        yc.cyl(-0.34, 0.10, -0.10, 0.195, 0.14, 10, 'z', COL.amber); // hazard band
-        yc.cyl(0.34,  0.10, -0.10, 0.195, 0.14, 10, 'z', COL.amber);
-        // Pitching insulated heavy nozzle + pilot-flame igniter prong
-        pc.cyl(0, 0, 0.54, 0.17, 0.88, 10, 'z', COL.iron);
-        pc.cyl(0, 0, 0.96, 0.21, 0.18, 10, 'z', COL.steel);
-        pc.box(0, -0.18, 0.96, 0.07, 0.10, 0.42, COL.lightSteel);  // igniter bracket
-        pc.box(0, -0.08, 1.14, 0.10, 0.12, 0.12, COL.amber, 0.98); // glowing pilot flame
+        yc.tex(T.HAZARD);
+        yc.cyl(-0.34, 0.10, -0.10, 0.196, 0.16, 10, 'z', COL.pure);
+        yc.cyl(0.34,  0.10, -0.10, 0.196, 0.16, 10, 'z', COL.pure);
+        pc.tex(T.GUNMETAL);
+        pc.cyl(0, 0, 0.54, 0.17, 0.88, 10, 'z', COL.brightTint);
+        pc.tex(T.STEEL);
+        pc.cyl(0, 0, 0.96, 0.21, 0.18, 10, 'z', COL.pure);
+        pc.box(0, -0.18, 0.96, 0.07, 0.10, 0.42, COL.pure);
+        pc.tex(T.NONE);
+        pc.box(0, -0.08, 1.14, 0.10, 0.12, 0.12, COL.amber, 0.98);
         pc.torus(0, 0, 1.06, 0.15, 0.04, 10, 'z', COL.orange, 0.92);
         meta.pivotOffset = [0, 0.10, 0.06];
         meta.muzzleOffset = [0, 0.10, 1.24];
@@ -962,22 +1144,28 @@
       }
 
       case 'mortar': {
-        // Ultra-heavy braced siege baseplate
-        mc.box(0, -0.36, 0, 0.94, 0.24, 0.94, COL.darkSteel);
-        mc.cyl(0, -0.22, 0, 0.46, 0.16, 12, 'y', COL.iron);
-        // Heavy twin side trunnions + hydraulic elevation jacks
-        yc.box(-0.40, 0.12, -0.04, 0.18, 0.56, 0.66, rgb);
-        yc.box(0.40,  0.12, -0.04, 0.18, 0.56, 0.66, rgb);
-        yc.box(0, -0.08, -0.24, 0.72, 0.24, 0.36, dark);
+        mc.tex(T.HEAVY_CAMO);
+        mc.box(0, -0.36, 0, 0.94, 0.24, 0.94, COL.pure);
+        mc.tex(T.GUNMETAL);
+        mc.cyl(0, -0.22, 0, 0.46, 0.16, 12, 'y', COL.brightTint);
+        yc.tex(T.HEAVY_CAMO);
+        yc.box(-0.40, 0.12, -0.04, 0.18, 0.56, 0.66, COL.pure);
+        yc.box(0.40,  0.12, -0.04, 0.18, 0.56, 0.66, COL.pure);
+        yc.box(0, -0.08, -0.24, 0.72, 0.24, 0.36, COL.metalTint);
+        yc.tex(T.NONE);
         yc.cyl(-0.30, 0.10, 0.22, 0.07, 0.38, 8, 'y', COL.gold);
         yc.cyl(0.30,  0.10, 0.22, 0.07, 0.38, 8, 'y', COL.gold);
-        // Short, stubby, massive-caliber thick-walled siege mortar barrel (aligned +Z; default pitched upward -0.46 rad!)
-        pc.cyl(0, 0, -0.18, 0.28, 0.30, 10, 'z', COL.darkSteel);   // heavy breech block
-        pc.cyl(0, 0, 0.42, 0.25, 0.94, 12, 'z', COL.iron);         // massive bore barrel
-        pc.cyl(0, 0, 0.32, 0.285, 0.14, 12, 'z', COL.steel);       // reinforcement cooling ring
-        pc.cyl(0, 0, 0.64, 0.285, 0.12, 12, 'z', COL.steel);       // reinforcement cooling ring
-        pc.torus(0, 0, 0.90, 0.24, 0.075, 12, 'z', COL.lightSteel, 0.14); // heavy muzzle crown
-        pc.cyl(0, 0, 0.92, 0.18, 0.08, 10, 'z', COL.orange, 0.48);        // glowing bore rim
+        // Stubby massive-caliber siege mortar barrel
+        pc.tex(T.HEAVY_CAMO);
+        pc.cyl(0, 0, -0.18, 0.28, 0.30, 10, 'z', COL.pure);
+        pc.tex(T.GUNMETAL);
+        pc.cyl(0, 0, 0.42, 0.25, 0.94, 12, 'z', COL.brightTint);
+        pc.tex(T.STEEL);
+        pc.cyl(0, 0, 0.32, 0.285, 0.14, 12, 'z', COL.brightTint);
+        pc.cyl(0, 0, 0.64, 0.285, 0.12, 12, 'z', COL.brightTint);
+        pc.torus(0, 0, 0.90, 0.24, 0.075, 12, 'z', COL.pure, 0.14);
+        pc.tex(T.NONE);
+        pc.cyl(0, 0, 0.92, 0.18, 0.08, 10, 'z', COL.orange, 0.48);
         meta.pivotOffset = [0, 0.14, 0];
         meta.muzzleOffset = [0, 0.14, 1.00];
         meta.recoilDist = 0.34;
@@ -986,31 +1174,39 @@
 
       /* ---------------- 6. UTILITY DYNAMIC (2 parts) ---------------- */
       case 'gyro': {
-        // Open industrial protective frame cage so the spinning brass/cyan flywheel is clearly visible!
+        mc.tex(T.TECH);
         mc.box(0, -0.42, 0, 0.94, 0.14, 0.94, rgb);
         mc.box(0, 0.42, 0, 0.94, 0.14, 0.94, rgb);
+        mc.tex(T.GUNMETAL);
         [[-0.40, -0.40], [0.40, -0.40], [-0.40, 0.40], [0.40, 0.40]].forEach(function (p) {
-          mc.box(p[0], 0, p[1], 0.12, 0.84, 0.12, COL.darkSteel);
+          mc.box(p[0], 0, p[1], 0.12, 0.84, 0.12, COL.brightTint);
         });
-        mc.cyl(0, 0, 0, 0.08, 0.82, 8, 'y', COL.silver);
-        // Spinning dual-axis precision gyroscope flywheel & glowing balance ring
-        sc.torus(0, 0, 0, 0.34, 0.07, 16, 'y', COL.gold, 0.45);
-        sc.torus(0, 0, 0, 0.26, 0.05, 14, 'z', COL.cyan, 0.85);
-        sc.box(0, 0, 0, 0.64, 0.08, 0.08, COL.lightSteel);
-        sc.box(0, 0, 0, 0.08, 0.08, 0.64, COL.lightSteel);
+        mc.tex(T.STEEL);
+        mc.cyl(0, 0, 0, 0.08, 0.82, 8, 'y', COL.pure);
+        // Spinning precision gyroscope flywheel
+        sc.tex(T.NONE);
+        sc.torus(0, 0, 0, 0.34, 0.07, 16, 'y', COL.gold, 0.48);
+        sc.torus(0, 0, 0, 0.26, 0.05, 14, 'z', COL.cyan, 0.88);
+        sc.tex(T.STEEL);
+        sc.box(0, 0, 0, 0.64, 0.08, 0.08, COL.pure);
+        sc.box(0, 0, 0, 0.08, 0.08, 0.64, COL.pure);
         meta.pivotOffset = [0, 0, 0];
         return meta;
       }
 
       case 'shield_gen': {
-        // Armored octagonal shield generator plinth + 4 emitter pylons
-        mc.cyl(0, -0.34, 0, 0.48, 0.28, 8, 'y', COL.darkSteel);
+        mc.tex(T.NEON_GRID);
+        mc.cyl(0, -0.34, 0, 0.48, 0.28, 8, 'y', rgb, 0.32);
+        mc.tex(T.TECH);
         mc.cyl(0, -0.18, 0, 0.38, 0.12, 8, 'y', rgb);
         [[-0.32, -0.32], [0.32, -0.32], [-0.32, 0.32], [0.32, 0.32]].forEach(function (p) {
-          mc.box(p[0], 0.04, p[1], 0.12, 0.56, 0.12, COL.steel);
-          mc.box(p[0] * 0.85, 0.34, p[1] * 0.85, 0.10, 0.12, 0.10, COL.cyan, 0.92);
+          mc.tex(T.STEEL);
+          mc.box(p[0], 0.04, p[1], 0.12, 0.56, 0.12, COL.brightTint);
+          mc.tex(T.NONE);
+          mc.box(p[0] * 0.85, 0.34, p[1] * 0.85, 0.10, 0.12, 0.10, COL.cyan, 0.94);
         });
-        // Floating rotating glowing cyan crystal core & orbital halo ring
+        // Floating rotating glowing cyan crystal core
+        sc.tex(T.NONE);
         sc.box(0, 0, 0, 0.30, 0.30, 0.30, COL.cyan, 0.98);
         sc.torus(0, 0, 0, 0.34, 0.045, 16, 'y', COL.iceBlue, 0.98);
         sc.box(0, 0.26, 0, 0.14, 0.14, 0.14, COL.white, 0.98);
@@ -1025,83 +1221,86 @@
 
   /* =========================================================================
    *  PUBLIC API 1: addPartGeometry(mb, block, opts = {})
-   *  Single-MeshBuilder dump for ghost previews, thumbnails, and debris cubes
+   *  Single-MeshBuilder dump for previews & debris (supports all 6 dirs & 52B stride!)
    * ========================================================================= */
   function addPartGeometry(mb, block, opts) {
     if (!mb || !block) return;
     const o = opts || {};
     const partId = block.t || 'steel_block';
     const x = block.x || 0, y = block.y || 0, z = block.z || 0;
-    const rot = block.rot || 0;
+    const dir = normalizeDir(block);
+    const qDir = dirToQuatLocal(dir);
     const flip = Boolean(block.flip);
-    const rgb = hexToRgb(block.c || '#e2e8f0');
+    const mat = resolvePartMaterial(partId, block);
 
-    if (buildStaticPart(mb, o.glassMb || null, partId, x, y, z, rot, flip, rgb)) {
-      return;
-    }
+    const glassMb = o.glassMb || null;
+    mb.setLocalTransform(x, y, z, qDir);
+    if (glassMb) glassMb.setLocalTransform(x, y, z, qDir);
+    const isStatic = buildStaticPartCanonical(mb, glassMb, partId, flip, mat.rgb, mat.texId);
+    mb.clearLocalTransform();
+    if (glassMb) glassMb.clearLocalTransform();
+    if (isStatic) return;
 
     const kind = DYNAMIC_PART_KINDS[partId];
     if (!kind) {
-      mb.box(x, y, z, 0.98, 0.98, 0.98, rgb);
+      mb.setLocalTransform(x, y, z, qDir);
+      mb.setTex(mat.texId).box(0, 0, 0, 0.98, 0.98, 0.98, mat.rgb);
+      mb.setTex(-1).clearLocalTransform();
       return;
     }
 
-    // For static single-mesh preview of dynamic parts, compose all sub-pieces at their neutral pose!
+    // Compose all dynamic sub-pieces at neutral canonical pose, then bake through qDir into mb (13 floats/vert)
     const MeshBuilder = getRendererLib().MeshBuilder;
     const tempMount = new MeshBuilder();
     const tempSpin = new MeshBuilder();
     const tempYaw = new MeshBuilder();
     const tempPitch = new MeshBuilder();
 
-    const meta = populateDynamicBuilders(partId, rgb, rot, flip, {
+    const meta = populateDynamicBuilders(partId, mat.rgb, dir, qDir, flip, {
       mount: tempMount,
       spin: tempSpin,
       yaw: tempYaw,
       pitch: tempPitch,
     });
 
-    // Helper to copy a MeshBuilder's vertices into mb with offset and optional Y rotation
-    function appendBaked(srcMb, ox, oy, oz, applyRot) {
+    function appendBaked(srcMb, localOff, extraQuat) {
       if (!srcMb || srcMb.count === 0) return;
       const v = srcMb.verts;
-      const r = applyRot ? (((rot || 0) % 4 + 4) % 4) : 0;
-      for (let i = 0; i < v.length; i += 12) {
-        const px = v[i], py = v[i + 1], pz = v[i + 2];
-        const nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
-        const rp = r ? rotY90(px, pz, r) : [px, pz];
-        const rn = r ? rotY90(nx, nz, r) : [nx, nz];
+      const qAll = extraQuat ? qMul(qDir, extraQuat) : qDir;
+      const offRot = localOff ? qRotVec(qDir, localOff) : [0, 0, 0];
+      const ox = x + offRot[0], oy = y + offRot[1], oz = z + offRot[2];
+      for (let i = 0; i < v.length; i += 13) {
+        const rp = qRotVec(qAll, [v[i], v[i + 1], v[i + 2]]);
+        const rn = qRotVec(qAll, [v[i + 3], v[i + 4], v[i + 5]]);
         mb.verts.push(
-          ox + rp[0], oy + py, oz + rp[1],
-          rn[0], ny, rn[1],
+          ox + rp[0], oy + rp[1], oz + rp[2],
+          rn[0], rn[1], rn[2],
           v[i + 6], v[i + 7], v[i + 8],
-          v[i + 9], v[i + 10], v[i + 11]
+          v[i + 9], v[i + 10], v[i + 11], v[i + 12]
         );
       }
       mb.count += srcMb.count;
     }
 
-    appendBaked(tempMount, x, y, z, false);
-
+    appendBaked(tempMount, [0, 0, 0], null);
     const piv = meta.pivotOffset || [0, 0, 0];
-    const rpiv = (partId === 'tail_rotor') ? [piv[0], piv[2]] : rotY90(piv[0], piv[2], rot);
-    const px = x + rpiv[0], py = y + piv[1], pz = z + rpiv[1];
 
     if (kind === 'tread') {
       [-0.32, 0, 0.32].forEach(function (dz) {
-        const rd = rotY90(0, dz, rot);
-        appendBaked(tempSpin, x + rd[0], py, z + rd[1], true);
+        appendBaked(tempSpin, [0, piv[1], dz], null);
       });
     } else if (kind === 'mech_leg') {
-      appendBaked(tempYaw, px, py, pz, true);
-      appendBaked(tempPitch, px, py - 0.44, pz, true);
+      appendBaked(tempYaw, piv, null);
+      appendBaked(tempPitch, [piv[0], piv[1] - 0.44, piv[2]], null);
     } else if (kind === 'turret') {
-      appendBaked(tempYaw, x, y, z, true);
-      appendBaked(tempPitch, px, py, pz, true);
+      const pitchQ = partId === 'mortar' ? qFromAxisAngle([1, 0, 0], -0.46) : null;
+      appendBaked(tempYaw, [0, 0, 0], null);
+      appendBaked(tempPitch, piv, pitchQ);
       if (partId === 'minigun') {
-        appendBaked(tempSpin, px, py, pz, true);
+        appendBaked(tempSpin, piv, pitchQ);
       }
     } else {
-      appendBaked(tempSpin, px, py, pz, true);
+      appendBaked(tempSpin, piv, null);
     }
   }
 
@@ -1127,23 +1326,30 @@
       if (o.aliveOnly && bk.alive === false) continue;
 
       const x = bk.x || 0, y = bk.y || 0, z = bk.z || 0;
-      const rot = bk.rot || 0;
+      const dir = normalizeDir(bk);
+      const qDir = dirToQuatLocal(dir);
+      const rot = dir < 4 ? dir : 0;
       const flip = Boolean(bk.flip);
       const partId = bk.t || 'steel_block';
-      const rgb = hexToRgb(bk.c || '#e2e8f0');
+      const mat = resolvePartMaterial(partId, bk);
 
       aliveCount++;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
       if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
 
-      if (buildStaticPart(hullMb, glassMb, partId, x, y, z, rot, flip, rgb)) {
-        continue;
-      }
+      hullMb.setLocalTransform(x, y, z, qDir);
+      glassMb.setLocalTransform(x, y, z, qDir);
+      const isStatic = buildStaticPartCanonical(hullMb, glassMb, partId, flip, mat.rgb, mat.texId);
+      hullMb.clearLocalTransform();
+      glassMb.clearLocalTransform();
+      if (isStatic) continue;
 
       const kind = DYNAMIC_PART_KINDS[partId];
       if (!kind) {
-        hullMb.box(x, y, z, 0.98, 0.98, 0.98, rgb);
+        hullMb.setLocalTransform(x, y, z, qDir);
+        hullMb.setTex(mat.texId).box(0, 0, 0, 0.98, 0.98, 0.98, mat.rgb);
+        hullMb.setTex(-1).clearLocalTransform();
         continue;
       }
 
@@ -1152,7 +1358,7 @@
       const yawMb = new MeshBuilder();
       const pitchMb = new MeshBuilder();
 
-      const meta = populateDynamicBuilders(partId, rgb, rot, flip, {
+      const meta = populateDynamicBuilders(partId, mat.rgb, dir, qDir, flip, {
         mount: mountMb,
         spin: spinMb,
         yaw: yawMb,
@@ -1166,9 +1372,11 @@
         x: x,
         y: y,
         z: z,
+        dir: dir,
+        dirQuat: qDir,
         rot: rot,
         flip: flip,
-        colorRgb: rgb,
+        colorRgb: mat.rgb,
         mountMesh: mountMb.build(gl),
         spinMesh: spinMb.build(gl),
         yawMesh: yawMb.build(gl),
@@ -1189,7 +1397,7 @@
     const spanZ = aliveCount > 0 ? (maxZ - minZ + 1.4) : 2;
     const boundingRadius = Math.hypot(spanX, spanY, spanZ) * 0.5;
 
-    const visuals = {
+    return {
       hullMesh: hullMb.build(gl),
       glassMesh: glassMb.build(gl),
       dynamicParts: dynamicParts,
@@ -1211,8 +1419,12 @@
         this.dynamicParts.length = 0;
       },
     };
+  }
 
-    return visuals;
+  /* Convenience alias for garage 3D ghost part previews */
+  function buildPartPreviewVisuals(renderer, previewBlocks, opts) {
+    const o = opts ? Object.assign({}, opts, { garagePreview: true }) : { garagePreview: true };
+    return buildVehicleVisuals(renderer, previewBlocks, o);
   }
 
   /* =========================================================================
@@ -1232,6 +1444,9 @@
     const alpha = o.alpha !== undefined ? o.alpha : 1;
     const tint = o.tint || [1, 1, 1];
     const bevel = o.bevel !== undefined ? o.bevel : 0.85;
+    const forceUnlit = Boolean(o.unlit);
+    const isGhost = alpha < 0.99 || o.depthWrite === false;
+    const baseDepthWrite = isGhost ? false : o.depthWrite;
 
     const wheelStates = anim.wheelStates || null;
     const hoverStates = anim.hoverStates || null;
@@ -1257,20 +1472,21 @@
       const qW = qLocal ? qMul(quat, qLocal) : quat;
       const m = mFromQuatTrans(qW, wp, 1, 1, 1);
       const nm = mFromQuat(qW);
+      const eo = extraOpts || {};
       renderer.drawMesh(mesh, m, {
         normalMat: nm,
         flash: flash,
-        alpha: extraOpts && extraOpts.alpha !== undefined ? extraOpts.alpha : alpha,
-        tint: extraOpts && extraOpts.tint ? extraOpts.tint : tint,
-        bevel: extraOpts && extraOpts.bevel !== undefined ? extraOpts.bevel : bevel,
-        unlit: extraOpts ? Boolean(extraOpts.unlit) : false,
-        doubleSided: extraOpts ? Boolean(extraOpts.doubleSided) : false,
-        depthWrite: extraOpts ? extraOpts.depthWrite : undefined,
-        additive: extraOpts ? Boolean(extraOpts.additive) : false,
+        alpha: eo.alpha !== undefined ? eo.alpha : alpha,
+        tint: eo.tint ? eo.tint : tint,
+        bevel: eo.bevel !== undefined ? eo.bevel : bevel,
+        unlit: eo.unlit !== undefined ? Boolean(eo.unlit) : forceUnlit,
+        doubleSided: Boolean(eo.doubleSided),
+        depthWrite: isGhost ? false : eo.depthWrite,
+        additive: Boolean(eo.additive),
       });
     }
 
-    /* Pass 1: Opaque Static Hull Batch */
+    /* Pass 1: Static Hull Batch */
     if (visuals.hullMesh) {
       renderer.drawMesh(visuals.hullMesh, vehModel, {
         normalMat: vehNormal,
@@ -1278,10 +1494,12 @@
         alpha: alpha,
         tint: tint,
         bevel: bevel,
+        unlit: forceUnlit,
+        depthWrite: baseDepthWrite,
       });
     }
 
-    /* Pass 2: Opaque Dynamic Mechanical Parts (collect translucent effects for Pass 4!) */
+    /* Pass 2: Dynamic Mechanical Parts (all oriented via dp.dirQuat!) */
     const jetEffects = [];
     const hoverEffects = [];
     const rotorDiscEffects = [];
@@ -1289,18 +1507,18 @@
     const parts = visuals.dynamicParts;
     for (let i = 0; i < parts.length; i++) {
       const dp = parts[i];
-      const baseYaw = dp.rot * Math.PI * 0.5;
-      const qBase = qFromAxisAngle([0, 1, 0], baseYaw);
+      const qBase = dp.dirQuat || dirToQuatLocal(dp.dir !== undefined ? dp.dir : dp.rot);
       const idx = dp.blockIndex;
 
-      // Rigid mount mesh anchored at block position
+      // Rigid mount mesh anchored at block position with full 6-dir orientation
       if (dp.mountMesh) {
         if (dp.kind === 'tread') {
           const ws = wheelStates && wheelStates[idx];
           const comp = ws ? clamp(ws.compression || 0, -0.18, 0.35) * 0.32 : 0;
-          drawSubMesh(dp.mountMesh, dp.x, dp.y + comp, dp.z, null);
+          const cOff = qRotVec(qBase, [0, comp, 0]);
+          drawSubMesh(dp.mountMesh, dp.x + cOff[0], dp.y + cOff[1], dp.z + cOff[2], qBase);
         } else {
-          drawSubMesh(dp.mountMesh, dp.x, dp.y, dp.z, null);
+          drawSubMesh(dp.mountMesh, dp.x, dp.y, dp.z, qBase);
         }
       }
 
@@ -1311,9 +1529,9 @@
           const spin = ws ? (ws.spinAngle || 0) : 0;
           const comp = ws ? clamp(ws.compression || 0, -0.25, 0.55) : 0;
           const compScale = dp.partId === 'monster_wheel' ? 0.62 : 0.52;
-          const py = dp.y + dp.pivotOffset[1] + comp * compScale;
-          const qWheel = qMul(qFromAxisAngle([0, 1, 0], baseYaw + steer), qFromAxisAngle([1, 0, 0], spin));
-          drawSubMesh(dp.spinMesh, dp.x, py, dp.z, qWheel, { bevel: 0.45 });
+          const pOff = qRotVec(qBase, [0, dp.pivotOffset[1] + comp * compScale, 0]);
+          const qWheel = qMul(qBase, qMul(qFromAxisAngle([0, 1, 0], steer), qFromAxisAngle([1, 0, 0], spin)));
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qWheel, { bevel: 0.45 });
           break;
         }
 
@@ -1322,11 +1540,10 @@
           const spin = ws ? (ws.spinAngle || 0) : 0;
           const comp = ws ? clamp(ws.compression || 0, -0.18, 0.35) * 0.32 : 0;
           const qRoller = qMul(qBase, qFromAxisAngle([1, 0, 0], spin));
-          const py = dp.y + dp.pivotOffset[1] + comp;
           const offsets = [-0.32, 0, 0.32];
           for (let k = 0; k < 3; k++) {
-            const rd = rotY90(0, offsets[k], dp.rot);
-            drawSubMesh(dp.spinMesh, dp.x + rd[0], py, dp.z + rd[1], qRoller, { bevel: 0.4 });
+            const pOff = qRotVec(qBase, [0, dp.pivotOffset[1] + comp, offsets[k]]);
+            drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qRoller, { bevel: 0.4 });
           }
           break;
         }
@@ -1336,16 +1553,17 @@
           const ratio = hs ? clamp(hs.thrustRatio || 0, 0, 1.5) : (visuals.garagePreview ? 0.35 : 0.25);
           const spinSpeed = 3.2 + ratio * 7.5 + (boostActive ? 6.0 : 0);
           const bob = Math.sin(time * 5.2 + idx * 1.7) * 0.035;
+          const pOff = qRotVec(qBase, [0, dp.pivotOffset[1] + bob, 0]);
           const qRing = qMul(qBase, qFromAxisAngle([1, 0, 0], time * spinSpeed + idx));
-          drawSubMesh(dp.spinMesh, dp.x, dp.y + dp.pivotOffset[1] + bob, dp.z, qRing, { bevel: 0.2 });
-          hoverEffects.push({
-            x: dp.x, y: dp.y - 0.46, z: dp.z,
-            radius: 0.52,
-            ratio: ratio,
-            groundDist: hs ? (hs.groundDist || 1.4) : 0.7,
-            isPad: false,
-            seed: idx,
-          });
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qRing, { bevel: 0.2 });
+          if (!isGhost) {
+            hoverEffects.push({
+              dp: dp, qBase: qBase, localY: -0.46,
+              radius: 0.50, ratio: ratio,
+              groundDist: hs ? (hs.groundDist || 1.4) : 0.7,
+              isPad: false, seed: idx,
+            });
+          }
           break;
         }
 
@@ -1353,16 +1571,17 @@
           const hs = hoverStates && hoverStates[idx];
           const ratio = hs ? clamp(hs.thrustRatio || 0, 0, 1.5) : (visuals.garagePreview ? 0.45 : 0.30);
           const spinSpeed = 4.5 + ratio * 9.0 + (boostActive ? 7.0 : 0);
-          const qVortex = qFromAxisAngle([0, 1, 0], time * spinSpeed + idx * 1.1);
-          drawSubMesh(dp.spinMesh, dp.x, dp.y + dp.pivotOffset[1], dp.z, qVortex, { bevel: 0.15 });
-          hoverEffects.push({
-            x: dp.x, y: dp.y - 0.32, z: dp.z,
-            radius: 0.68,
-            ratio: ratio,
-            groundDist: hs ? (hs.groundDist || 1.9) : 0.8,
-            isPad: true,
-            seed: idx,
-          });
+          const pOff = qRotVec(qBase, [0, dp.pivotOffset[1], 0]);
+          const qVortex = qMul(qBase, qFromAxisAngle([0, 1, 0], time * spinSpeed + idx * 1.1));
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qVortex, { bevel: 0.15 });
+          if (!isGhost) {
+            hoverEffects.push({
+              dp: dp, qBase: qBase, localY: -0.32,
+              radius: 0.66, ratio: ratio,
+              groundDist: hs ? (hs.groundDist || 1.9) : 0.8,
+              isPad: true, seed: idx,
+            });
+          }
           break;
         }
 
@@ -1372,10 +1591,8 @@
           let kneeBend = 0.14;
           if (ls) {
             const stride = ls.strideOffset !== undefined ? ls.strideOffset : Math.sin(ls.phase || 0) * 0.42;
-            // Right-handed +X rotation: negative angle swings hanging leg forward (+Z), positive swings backward (-Z)
             thighPitch = clamp(-stride * 1.15, -0.78, 0.78);
             if (ls.grounded === false) {
-              // Tuck knees dynamically rearward when jumping/airborne
               thighPitch = -0.34;
               kneeBend = 0.62;
             } else {
@@ -1385,7 +1602,8 @@
             thighPitch = Math.sin(time * 1.8 + idx) * 0.04;
             kneeBend = 0.14 + Math.abs(thighPitch) * 0.5;
           }
-          const hipX = dp.x, hipY = dp.y + dp.pivotOffset[1], hipZ = dp.z;
+          const hipOff = qRotVec(qBase, dp.pivotOffset);
+          const hipX = dp.x + hipOff[0], hipY = dp.y + hipOff[1], hipZ = dp.z + hipOff[2];
           const qThigh = qMul(qBase, qFromAxisAngle([1, 0, 0], thighPitch));
           drawSubMesh(dp.yawMesh, hipX, hipY, hipZ, qThigh);
           const kneeDelta = qRotVec(qThigh, [0, -0.44, 0]);
@@ -1397,18 +1615,18 @@
         case 'jet': {
           const isAB = dp.partId === 'afterburner';
           const fanSpeed = 6.0 + jetThrottle * 24.0 + (boostActive ? 18.0 : 0);
-          const fp = rotY90(dp.pivotOffset[0], dp.pivotOffset[2], dp.rot);
+          const fp = qRotVec(qBase, dp.pivotOffset);
           const qFan = qMul(qBase, qFromAxisAngle([0, 0, 1], time * fanSpeed + idx));
-          drawSubMesh(dp.spinMesh, dp.x + fp[0], dp.y + dp.pivotOffset[1], dp.z + fp[1], qFan, { bevel: 0.2 });
+          drawSubMesh(dp.spinMesh, dp.x + fp[0], dp.y + fp[1], dp.z + fp[2], qFan, { bevel: 0.2 });
 
-          const eff = clamp(jetThrottle + (boostActive ? 0.90 : 0), 0, 1.9);
-          if (eff > 0.04 || visuals.garagePreview) {
+          const eff = clamp(jetThrottle + (boostActive ? 0.85 : 0), 0, 1.8);
+          if (!isGhost && (eff > 0.04 || visuals.garagePreview)) {
             jetEffects.push({
               dp: dp,
+              qBase: qBase,
               isAB: isAB,
-              power: visuals.garagePreview ? (isAB ? 0.42 : 0.30) : eff,
+              power: visuals.garagePreview ? (isAB ? 0.36 : 0.26) : eff,
               boost: boostActive,
-              baseYaw: baseYaw,
               seed: idx,
             });
           }
@@ -1416,47 +1634,50 @@
         }
 
         case 'heli_rotor': {
-          const qRot = qFromAxisAngle([0, 1, 0], rotorAngle + idx * 0.5);
-          const ry = dp.y + dp.pivotOffset[1];
-          drawSubMesh(dp.spinMesh, dp.x, ry, dp.z, qRot, { bevel: 0.3 });
-          if (rotorRpm > 0.45) {
-            rotorDiscEffects.push({ x: dp.x, y: ry + 0.02, z: dp.z, radius: 2.55, rpm: rotorRpm, isTail: false });
+          const qRot = qMul(qBase, qFromAxisAngle([0, 1, 0], rotorAngle + idx * 0.5));
+          const pOff = qRotVec(qBase, dp.pivotOffset);
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qRot, { bevel: 0.3 });
+          if (!isGhost && rotorRpm > 0.45) {
+            rotorDiscEffects.push({
+              x: dp.x + pOff[0], y: dp.y + pOff[1], z: dp.z + pOff[2],
+              qBase: qBase, radius: 2.55, rpm: rotorRpm,
+            });
           }
           break;
         }
 
         case 'tail_rotor': {
+          const pOff = qRotVec(qBase, dp.pivotOffset);
           const qTail = qMul(qBase, qFromAxisAngle([1, 0, 0], rotorAngle * 2.45 + idx));
-          drawSubMesh(dp.spinMesh, dp.x + dp.pivotOffset[0], dp.y + dp.pivotOffset[1], dp.z + dp.pivotOffset[2], qTail, { bevel: 0.25 });
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qTail, { bevel: 0.25 });
           break;
         }
 
         case 'landing_gear': {
           const ws = wheelStates && wheelStates[idx];
           const comp = ws ? clamp(ws.compression || 0, -0.15, 0.35) * 0.35 : 0;
-          // Positive +X rotation folds hanging strut smoothly rearward (-Z) into belly bay
           const foldAngle = gearRetract * 1.48;
           const qGear = qMul(qBase, qFromAxisAngle([1, 0, 0], foldAngle));
-          const gy = dp.y + dp.pivotOffset[1] + comp * (1 - gearRetract);
-          drawSubMesh(dp.spinMesh, dp.x, gy, dp.z, qGear, { bevel: 0.4 });
+          const pOff = qRotVec(qBase, [0, dp.pivotOffset[1] + comp * (1 - gearRetract), 0]);
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qGear, { bevel: 0.4 });
           break;
         }
 
         case 'turret': {
           const ts = turretStates && turretStates[idx];
-          const yawRad = (ts && ts.yawLocal !== undefined) ? ts.yawLocal : baseYaw;
+          // yawLocal & pitchLocal live in the turret's 6-dir mount frame (qBase)!
+          const yawRad = (ts && ts.yawLocal !== undefined) ? ts.yawLocal : 0;
           const defaultPitch = dp.partId === 'mortar' ? -0.46 : 0;
           const pitchRad = (ts && ts.pitchLocal !== undefined) ? ts.pitchLocal : defaultPitch;
           const recoil = ts ? clamp(ts.recoil || 0, 0, 1) : 0;
 
-          const qYaw = qFromAxisAngle([0, 1, 0], yawRad);
+          const qYaw = qMul(qBase, qFromAxisAngle([0, 1, 0], yawRad));
           if (dp.yawMesh) {
             drawSubMesh(dp.yawMesh, dp.x, dp.y, dp.z, qYaw);
           }
 
-          // Compute barrel pivot transformed by yawLocal
           const pOff = qRotVec(qYaw, dp.pivotOffset);
-          const qBarrel = qFromEuler(yawRad, pitchRad, 0);
+          const qBarrel = qMul(qBase, qFromEuler(yawRad, pitchRad, 0));
           const recoilVec = recoil > 0.001 ? qRotVec(qBarrel, [0, 0, -recoil * dp.recoilDist]) : [0, 0, 0];
           const bx = dp.x + pOff[0] + recoilVec[0];
           const by = dp.y + pOff[1] + recoilVec[1];
@@ -1465,7 +1686,6 @@
           if (dp.pitchMesh) {
             drawSubMesh(dp.pitchMesh, bx, by, bz, qBarrel);
           }
-          // Minigun spinning 6-barrel cluster rotates rapidly when firing!
           if (dp.partId === 'minigun' && dp.spinMesh) {
             const barrelSpin = recoil > 0.01 ? (time * 34.0 + idx) : (time * 1.6 + idx);
             const qMini = qMul(qBarrel, qFromAxisAngle([0, 0, 1], barrelSpin));
@@ -1475,15 +1695,16 @@
         }
 
         case 'gyro': {
-          const qSpin = qMul(qFromAxisAngle([0, 1, 0], time * 9.5 + idx), qFromAxisAngle([1, 0, 0], Math.sin(time * 2.5 + idx) * 0.28));
+          const qSpin = qMul(qBase, qMul(qFromAxisAngle([0, 1, 0], time * 9.5 + idx), qFromAxisAngle([1, 0, 0], Math.sin(time * 2.5 + idx) * 0.28)));
           drawSubMesh(dp.spinMesh, dp.x, dp.y, dp.z, qSpin, { bevel: 0.2 });
           break;
         }
 
         case 'shield_gen': {
           const bob = Math.sin(time * 3.8 + idx) * 0.05;
-          const qCrystal = qMul(qFromAxisAngle([0, 1, 0], time * 3.2 + idx), qFromAxisAngle([0, 0, 1], 0.35));
-          drawSubMesh(dp.spinMesh, dp.x, dp.y + dp.pivotOffset[1] + bob, dp.z, qCrystal, { bevel: 0.1 });
+          const pOff = qRotVec(qBase, [0, dp.pivotOffset[1] + bob, 0]);
+          const qCrystal = qMul(qBase, qMul(qFromAxisAngle([0, 1, 0], time * 3.2 + idx), qFromAxisAngle([0, 0, 1], 0.35)));
+          drawSubMesh(dp.spinMesh, dp.x + pOff[0], dp.y + pOff[1], dp.z + pOff[2], qCrystal, { bevel: 0.1 });
           break;
         }
 
@@ -1492,7 +1713,7 @@
       }
     }
 
-    /* Pass 3: Translucent Armored Canopy Glass (batched in glassMesh, drawn after all opaque parts!) */
+    /* Pass 3: Translucent Armored Canopy Glass */
     if (visuals.glassMesh) {
       renderer.drawMesh(visuals.glassMesh, vehModel, {
         normalMat: vehNormal,
@@ -1500,24 +1721,26 @@
         alpha: 0.54 * alpha,
         tint: tint,
         bevel: 0.35,
+        unlit: forceUnlit,
         depthWrite: false,
         doubleSided: true,
       });
     }
 
-    /* Pass 4: Additive / Translucent Dynamic VFX (Jet Exhaust Cones, Maglev/Hover Glow Rings, Rotor Blur Discs) */
+    /* Pass 4: Additive / Translucent Dynamic VFX (6-Dir Jet Plumes, Hover Rings, Rotor Blur) */
     for (let j = 0; j < jetEffects.length; j++) {
       const je = jetEffects[j];
       const dp = je.dp;
-      const flick = 0.86 + 0.14 * Math.sin(time * 52.0 + je.seed * 2.7) + 0.09 * Math.cos(time * 83.0 + je.seed);
-      const noz = dp.nozzleOffset || [0, 0, -0.55];
+      const flick = 0.88 + 0.12 * Math.sin(time * 52.0 + je.seed * 2.7) + 0.07 * Math.cos(time * 83.0 + je.seed);
+      const noz = dp.nozzleOffset || qRotVec(je.qBase, [0, 0, -0.55]);
       const nozW = localToWorld(dp.x + noz[0], dp.y + noz[1], dp.z + noz[2]);
-      // Point cone +Z axis directly opposite to thrustDirLocal!
-      const qConeLocal = qFromAxisAngle([0, 1, 0], je.baseYaw + Math.PI);
+      // Exhaust plume strictly fires along -thrustDirLocal for all 6 directions (including VTOL up/down!)
+      const qConeLocal = qMul(je.qBase, qFromAxisAngle([0, 1, 0], Math.PI));
       const qConeW = qMul(quat, qConeLocal);
 
-      const baseLen = (je.isAB ? 1.45 : 1.05) * (0.45 + je.power * 0.95) * flick;
-      const baseRad = (je.isAB ? 0.31 : 0.25) * (0.78 + je.power * 0.24) * (0.94 + 0.06 * flick);
+      // Tightened radius & alpha per QA #21 feedback for crisp high-speed chase-cam visibility
+      const baseLen = (je.isAB ? 1.32 : 0.96) * (0.42 + je.power * 0.86) * flick;
+      const baseRad = (je.isAB ? 0.26 : 0.21) * (0.78 + je.power * 0.20) * (0.94 + 0.06 * flick);
 
       const outerCol = je.isAB
         ? (je.boost ? [0.22, 0.58, 1.0] : [0.20, 0.72, 1.0])
@@ -1528,16 +1751,16 @@
 
       renderer.drawCone(nozW[0], nozW[1], nozW[2], baseRad, baseLen, outerCol, {
         quat: qConeW,
-        alpha: clamp(0.45 + je.power * 0.30, 0.35, 0.82) * alpha,
+        alpha: clamp(0.36 + je.power * 0.22, 0.28, 0.66) * alpha,
         unlit: true,
         bevel: 0,
         depthWrite: false,
         doubleSided: true,
         additive: true,
       });
-      renderer.drawCone(nozW[0], nozW[1], nozW[2], baseRad * 0.54, baseLen * 0.68, innerCol, {
+      renderer.drawCone(nozW[0], nozW[1], nozW[2], baseRad * 0.50, baseLen * 0.64, innerCol, {
         quat: qConeW,
-        alpha: clamp(0.65 + je.power * 0.28, 0.50, 0.95) * alpha,
+        alpha: clamp(0.55 + je.power * 0.22, 0.42, 0.82) * alpha,
         unlit: true,
         bevel: 0,
         depthWrite: false,
@@ -1545,21 +1768,20 @@
         additive: true,
       });
 
-      // Signature Mach shock diamonds on afterburner boost!
       if (je.isAB && je.boost && renderer.ringMesh) {
         const qMach = qMul(qConeW, qFromAxisAngle([1, 0, 0], Math.PI * 0.5));
         const dirNeg = qRotVec(qConeW, [0, 0, 1]);
         for (let mIdx = 1; mIdx <= 2; mIdx++) {
           const dist = baseLen * (0.28 * mIdx);
-          const mr = baseRad * (0.66 - mIdx * 0.16);
+          const mr = baseRad * (0.64 - mIdx * 0.16);
           const mx = nozW[0] + dirNeg[0] * dist;
           const my = nozW[1] + dirNeg[1] * dist;
           const mz = nozW[2] + dirNeg[2] * dist;
-          const mm = mFromQuatTrans(qMach, [mx, my, mz], mr, mr * 0.7, mr);
+          const mm = mFromQuatTrans(qMach, [mx, my, mz], mr, mr * 0.65, mr);
           renderer.drawMesh(renderer.ringMesh, mm, {
             normalMat: mFromQuat(qMach),
             tint: [0.78, 0.96, 1.0],
-            alpha: 0.72 * alpha,
+            alpha: 0.60 * alpha,
             unlit: true,
             bevel: 0,
             depthWrite: false,
@@ -1569,37 +1791,39 @@
       }
     }
 
-    // Pulsing anti-gravity / maglev underglow rings
     if (renderer.ringMesh) {
       for (let h = 0; h < hoverEffects.length; h++) {
         const he = hoverEffects[h];
+        const dp = he.dp;
         const pulse = (time * 2.2 + he.seed * 0.37) % 1.0;
         const glowBoost = clamp(0.35 + he.ratio * 0.65 + (boostActive ? 0.3 : 0), 0.25, 1.35);
         const ringCol = he.isPad ? [0.22, 0.80, 1.0] : [0.14, 0.92, 0.98];
+        const qRingW = qMul(quat, he.qBase);
+        const nRingW = mFromQuat(qRingW);
 
-        // Primary tight emitter halo
-        const p1 = localToWorld(he.x, he.y - 0.08, he.z);
+        const o1 = qRotVec(he.qBase, [0, he.localY - 0.08, 0]);
+        const p1 = localToWorld(dp.x + o1[0], dp.y + o1[1], dp.z + o1[2]);
         const r1 = he.radius * (0.86 + Math.sin(time * 9.0 + he.seed) * 0.08);
-        const m1 = mFromQuatTrans(quat, p1, r1, 0.55, r1);
+        const m1 = mFromQuatTrans(qRingW, p1, r1, 0.55, r1);
         renderer.drawMesh(renderer.ringMesh, m1, {
-          normalMat: vehNormal,
+          normalMat: nRingW,
           tint: ringCol,
-          alpha: clamp(0.55 * glowBoost, 0.18, 0.85) * alpha,
+          alpha: clamp(0.52 * glowBoost, 0.18, 0.82) * alpha,
           unlit: true,
           bevel: 0,
           depthWrite: false,
           additive: true,
         });
 
-        // Secondary downward expanding anti-gravity wave ring
         const dropDist = clamp(he.groundDist * 0.45, 0.25, 1.15) * pulse;
-        const p2 = localToWorld(he.x, he.y - 0.10 - dropDist, he.z);
+        const o2 = qRotVec(he.qBase, [0, he.localY - 0.10 - dropDist, 0]);
+        const p2 = localToWorld(dp.x + o2[0], dp.y + o2[1], dp.z + o2[2]);
         const r2 = he.radius * (0.72 + pulse * 0.78);
-        const m2 = mFromQuatTrans(quat, p2, r2, 0.38, r2);
+        const m2 = mFromQuatTrans(qRingW, p2, r2, 0.38, r2);
         renderer.drawMesh(renderer.ringMesh, m2, {
-          normalMat: vehNormal,
+          normalMat: nRingW,
           tint: [0.45, 0.92, 1.0],
-          alpha: (1.0 - pulse) * clamp(0.48 * glowBoost, 0.14, 0.75) * alpha,
+          alpha: (1.0 - pulse) * clamp(0.45 * glowBoost, 0.14, 0.72) * alpha,
           unlit: true,
           bevel: 0,
           depthWrite: false,
@@ -1607,15 +1831,15 @@
         });
       }
 
-      // Subtle helicopter high-RPM rotor motion blur disc
       for (let r = 0; r < rotorDiscEffects.length; r++) {
         const rd = rotorDiscEffects[r];
         const rp = localToWorld(rd.x, rd.y, rd.z);
-        const rm = mFromQuatTrans(quat, rp, rd.radius, 0.08, rd.radius);
+        const qDisc = qMul(quat, rd.qBase);
+        const rm = mFromQuatTrans(qDisc, rp, rd.radius, 0.08, rd.radius);
         renderer.drawMesh(renderer.ringMesh, rm, {
-          normalMat: vehNormal,
+          normalMat: mFromQuat(qDisc),
           tint: [0.78, 0.88, 0.98],
-          alpha: clamp((rd.rpm - 0.4) * 0.24, 0, 0.22) * alpha,
+          alpha: clamp((rd.rpm - 0.4) * 0.22, 0, 0.20) * alpha,
           unlit: true,
           bevel: 0,
           depthWrite: false,
@@ -1623,8 +1847,8 @@
       }
     }
 
-    /* Pass 5: Translucent Breathing Cyan Energy Shield Shell (when animState.shieldRatio > 0) */
-    if (anim.shieldRatio && anim.shieldRatio > 0.005) {
+    /* Pass 5: Translucent Breathing Cyan Energy Shield Shell */
+    if (!isGhost && anim.shieldRatio && anim.shieldRatio > 0.005) {
       const sr = clamp(anim.shieldRatio, 0, 1);
       const breath = 1.0 + Math.sin(time * 4.2) * 0.028;
       const baseR = Math.max(visuals.boundingRadius || 2.2, anim.boundingRadius || 0) * 1.12 * breath;
@@ -1640,7 +1864,6 @@
         additive: true,
       });
 
-      // Equatorial orbiting shield energy ring
       if (renderer.ringMesh) {
         const qHalo = qMul(quat, qMul(qFromAxisAngle([0, 1, 0], time * 1.8), qFromAxisAngle([1, 0, 0], 0.22)));
         const mHalo = mFromQuatTrans(qHalo, scWorld, baseR * 1.03, 0.45, baseR * 1.03);
@@ -1657,7 +1880,6 @@
     }
   }
 
-  /* Registry of all 40 supported part IDs for self-verification & tooling */
   const SUPPORTED_PART_IDS = [
     // armor (6)
     'wood_block', 'carbon_frame', 'steel_block', 'reactive_armor', 'bumper', 'neon_block',
@@ -1677,6 +1899,7 @@
     SUPPORTED_PART_IDS: SUPPORTED_PART_IDS,
     addPartGeometry: addPartGeometry,
     buildVehicleVisuals: buildVehicleVisuals,
+    buildPartPreviewVisuals: buildPartPreviewVisuals,
     drawVehicleVisuals: drawVehicleVisuals,
   };
 })(window);

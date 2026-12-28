@@ -737,6 +737,34 @@ input, textarea {
   border-color: var(--accent-border);
 }
 
+.map-swatch {
+  display: block;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  margin-bottom: var(--space-1);
+}
+
+.eco-grass .map-swatch {
+  background: linear-gradient(180deg, #6fae3f 0 45%, #8a6038 45% 75%, #5b5f66 75% 100%);
+}
+
+.eco-city .map-swatch {
+  background: linear-gradient(90deg, #4a5b73 0 25%, #7f93ad 25% 50%, #3d4a5e 50% 75%, #6a7c96 75% 100%);
+}
+
+.eco-neon .map-swatch {
+  background: linear-gradient(90deg, #1a1f33 0 30%, #22d3ee 30% 36%, #1a1f33 36% 64%, #e879f9 64% 70%, #1a1f33 70% 100%);
+}
+
+.map-size {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  color: var(--accent-bright);
+}
+
 .map-card strong {
   font-size: 12px;
   font-weight: 800;
@@ -886,27 +914,93 @@ input, textarea {
   color: var(--accent-bright);
 }
 
-/* 16 Color Swatches: crisp 8x2 grid */
-.color-grid {
+/* v4.0 tool segments + 6-direction quick bar */
+.tool-row-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tool-row-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.tool-btn kbd {
+  margin-left: var(--space-1);
+  padding: 0 var(--space-1);
+  border-radius: 4px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tool-btn.active kbd {
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
+}
+
+.dir6-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.dir6-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.dir6-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.dir6-head .pill-btn {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+}
+
+.dir6-bar {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--space-1);
 }
 
-.color-swatch {
-  height: 24px;
-  border-radius: 6px;
-  border: 2px solid rgba(255, 255, 255, 0.16);
+.dir-btn {
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-secondary);
+  white-space: nowrap;
 }
 
-.color-swatch:hover {
-  transform: scale(1.08);
+.dir-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
 }
 
-.color-swatch.active {
-  border-color: var(--text-main);
-  box-shadow: 0 0 0 2px var(--accent-bright);
-  transform: scale(1.08);
+.dir-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.dir6-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dir6-hint.focused {
+  color: var(--success);
 }
 
 /* 6 Categories: strict single-row non-wrapping tabs */
@@ -978,6 +1072,40 @@ input, textarea {
   border-color: var(--accent-border);
   border-left-color: var(--accent-bright);
 }
+
+/* Atlas CSS-sprite thumbnail (voxel texture) */
+.part-thumb {
+  position: relative;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-inset);
+  background-size: 400% 400%;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+  overflow: hidden;
+}
+
+.part-thumb.locked {
+  filter: grayscale(0.85) brightness(0.7);
+}
+
+.part-color-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 0 0 1px rgba(11, 18, 32, 0.8);
+}
+
+.part-card[data-rarity="rare"] { box-shadow: inset 0 0 12px rgba(78, 196, 232, 0.12); }
+.part-card[data-rarity="epic"] { box-shadow: inset 0 0 12px rgba(183, 139, 240, 0.16); }
+.part-card[data-rarity="legendary"] { box-shadow: inset 0 0 14px rgba(244, 183, 64, 0.20); }
 
 .part-select-btn {
   flex: 1;

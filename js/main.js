@@ -29,6 +29,7 @@
   const requiredNamespaces = [
     ['BC_MATH', 'js/math.js'],
     ['BC_AUDIO', 'js/audio.js'],
+    ['BC_TEXTURES', 'js/textures.js'],
     ['BC_DATA', 'js/data.js'],
     ['BC_PROGRESSION', 'js/chest.js'],
     ['BC_RENDERER', 'js/renderer.js'],
@@ -48,6 +49,8 @@
   }
 
   const BC_AUDIO = window.BC_AUDIO;
+  const BC_MATH = window.BC_MATH;
+  const BC_TEXTURES = window.BC_TEXTURES;
   const BC_DATA = window.BC_DATA;
   const BC_PROGRESSION = window.BC_PROGRESSION;
   const BC_RENDERER = window.BC_RENDERER;
@@ -57,7 +60,6 @@
 
   const {
     MAX_BLOCKS,
-    PALETTE,
     PART_CATEGORIES,
     PART_TYPES,
     RARITY_INFO,
@@ -374,11 +376,10 @@
       b.classList.toggle('active', isAct);
       b.setAttribute('aria-selected', isAct ? 'true' : 'false');
     });
-    document.querySelectorAll('#garage-colors .color-swatch').forEach((b) => {
-      b.classList.toggle('active', (b.dataset.hex || '').toLowerCase() === (garage.selectedColor || '').toLowerCase());
-    });
     document.querySelectorAll('[data-tool]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tool === garage.tool);
+      const isAct = b.dataset.tool === garage.tool;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     });
 
     const mirrorBtn = $('mirror-btn');
@@ -387,15 +388,7 @@
       mirrorBtn.textContent = garage.mirrorX ? '对称 X' : '对称 关';
     }
 
-    const rotDeg = (((garage.blockRot || 0) % 4) + 4) % 4 * 90;
-    const rotBtn = $('g-rot-btn');
-    if (rotBtn) rotBtn.textContent = `旋转 ${rotDeg}°`;
-
-    const flipBtn = $('g-flip-btn');
-    if (flipBtn) {
-      flipBtn.classList.toggle('active', Boolean(garage.blockFlip));
-      flipBtn.textContent = garage.blockFlip ? '翻转 倒置' : '翻转 F';
-    }
+    syncDirBar(typeof garage.getFocusedBlockInfo === 'function' ? garage.getFocusedBlockInfo() : null);
 
     const indBtn = $('g-indicators-btn');
     if (indBtn) {
@@ -405,10 +398,32 @@
       if (legend) legend.classList.toggle('hidden', !showInd);
     }
 
-    const meta = $('g-transform-meta');
-    if (meta) {
-      meta.textContent = `朝向 ${rotDeg}° · ${garage.blockFlip ? '倒置' : '正置'}`;
+  }
+
+  const DIR_ORDER = (BC_MATH && Array.isArray(BC_MATH.DIR_ORDER_UI)) ? BC_MATH.DIR_ORDER_UI : [0, 2, 1, 3, 4, 5];
+  const DIR_SHORT = (BC_MATH && Array.isArray(BC_MATH.DIR_SHORT)) ? BC_MATH.DIR_SHORT : ['前', '左', '后', '右', '上', '下'];
+  const DIR_LABELS = (BC_MATH && Array.isArray(BC_MATH.DIR_LABELS)) ? BC_MATH.DIR_LABELS : ['朝前 (+Z)', '朝左 (+X)', '朝后 (-Z)', '朝右 (-X)', '朝上 (+Y)', '朝下 (-Y)'];
+
+  function syncDirBar(info) {
+    if (!garage) return;
+    const curDir = info && typeof info.dir === 'number' ? info.dir : (garage.blockDir | 0);
+    document.querySelectorAll('#dir6-bar .dir-btn').forEach((b) => {
+      const isAct = Number(b.dataset.dir) === curDir;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+    const hint = $('g-dir-hint');
+    if (hint) {
+      if (info && info.partName) {
+        hint.textContent = `焦点：${info.partName} · ${info.dirLabel || DIR_LABELS[curDir]}${info.isMirrorPaired ? ' · 镜像同步' : ''}`;
+        hint.classList.add('focused');
+      } else {
+        hint.textContent = `待放朝向：${DIR_LABELS[curDir] || ''}（放置后单击可循环 6 向）`;
+        hint.classList.remove('focused');
+      }
     }
+    const meta = $('g-transform-meta');
+    if (meta) meta.textContent = `朝向 ${DIR_SHORT[curDir] || '前'}`;
   }
 
   // Instantiate 3D Garage Editor
@@ -423,6 +438,9 @@
     },
     onSelectChange() {
       renderGarageParts();
+    },
+    onFocusChange(info) {
+      syncDirBar(info || null);
     },
   });
 
@@ -663,24 +681,25 @@
   }
 
   function renderGarageStatic() {
-    // 16 Colors
-    const cg = $('garage-colors');
-    if (cg) {
-      cg.innerHTML = '';
-      PALETTE.forEach((col) => {
+    // 6-direction quick bar (front / back / left / right / up / down)
+    const dirBar = $('dir6-bar');
+    if (dirBar) {
+      dirBar.innerHTML = '';
+      DIR_ORDER.forEach((d) => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'color-swatch';
-        b.style.background = col.hex;
-        b.title = col.name;
-        b.setAttribute('aria-label', `涂装颜色 ${col.name}`);
-        b.dataset.hex = col.hex;
+        b.className = 'dir-btn';
+        b.dataset.dir = String(d);
+        b.textContent = DIR_SHORT[d];
+        b.title = DIR_LABELS[d];
+        b.setAttribute('aria-label', DIR_LABELS[d]);
         b.addEventListener('click', () => {
           BC_AUDIO.unlock();
-          garage.setColor(col.hex);
-          syncGarageToolStates();
+          BC_AUDIO.click();
+          if (typeof garage.setFocusedBlockDir === 'function') garage.setFocusedBlockDir(d);
+          syncDirBar(typeof garage.getFocusedBlockInfo === 'function' ? garage.getFocusedBlockInfo() : null);
         });
-        cg.appendChild(b);
+        dirBar.appendChild(b);
       });
     }
 
@@ -747,6 +766,21 @@
       card.setAttribute('role', 'listitem');
       card.dataset.rarity = p.rarity || 'common';
 
+      const thumb = document.createElement('span');
+      thumb.className = 'part-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+      if (BC_TEXTURES && BC_TEXTURES.ATLAS_URI && typeof p.texId === 'number') {
+        thumb.style.backgroundImage = `url("${BC_TEXTURES.ATLAS_URI}")`;
+        thumb.style.backgroundPosition = BC_TEXTURES.getCssBgPosition(p.texId);
+      }
+      if (p.defaultColor) {
+        const dot = document.createElement('i');
+        dot.className = 'part-color-dot';
+        dot.style.background = p.defaultColor;
+        thumb.appendChild(dot);
+      }
+      if (!owned) thumb.classList.add('locked');
+
       const selectBtn = document.createElement('button');
       selectBtn.type = 'button';
       selectBtn.className = 'part-select-btn';
@@ -788,7 +822,13 @@
           }
           return;
         }
-        garage.setPart(p.id);
+        if (garage.selectedPart === p.id && garage.tool === 'place') {
+          garage.setTool('rotate');
+          $('g-feedback').textContent = '已切换至「旋转」模式：单击已放置的部件可循环 6 向朝向。';
+        } else {
+          garage.setPart(p.id);
+          if (garage.tool !== 'place') garage.setTool('place');
+        }
         renderGarageParts();
       });
 
@@ -847,6 +887,7 @@
         act.appendChild(unlockBtn);
       }
 
+      card.appendChild(thumb);
       card.appendChild(selectBtn);
       card.appendChild(act);
       list.appendChild(card);
@@ -1240,14 +1281,8 @@
   $('g-rot-btn').addEventListener('click', () => {
     BC_AUDIO.unlock();
     BC_AUDIO.click();
-    garage.rotateBlock();
-    syncGarageToolStates();
-  });
-
-  $('g-flip-btn').addEventListener('click', () => {
-    BC_AUDIO.unlock();
-    BC_AUDIO.click();
-    garage.flipBlock();
+    if (typeof garage.cycleFocusedBlockDir === 'function') garage.cycleFocusedBlockDir();
+    else garage.rotateBlock();
     syncGarageToolStates();
   });
 
@@ -1472,7 +1507,7 @@
     hasLastPointer = true;
 
     if (view === 'garage' && !blueprintModalOpen) {
-      garage.handlePointerDown(x, y, e.button);
+      garage.handlePointerDown(x, y, e.button, e.shiftKey);
     } else if (view === 'battle' && battle.active && !battle.paused) {
       blurActiveButton();
       battle.onMouseDown(e.button);
@@ -1493,7 +1528,7 @@
     const y = e.clientY - rect.top;
 
     if (view === 'garage' && !blueprintModalOpen) {
-      garage.handlePointerMove(x, y);
+      garage.handlePointerMove(x, y, e.shiftKey);
     } else if (view === 'battle' && battle.active && !battle.paused) {
       let dx = typeof e.movementX === 'number' ? e.movementX : 0;
       let dy = typeof e.movementY === 'number' ? e.movementY : 0;
@@ -1514,7 +1549,7 @@
     const y = e.clientY - rect.top;
 
     if (view === 'garage' && !blueprintModalOpen) {
-      garage.handlePointerUp(x, y, e.button);
+      garage.handlePointerUp(x, y, e.button, e.shiftKey);
     } else if (view === 'battle' && battle.active) {
       battle.onMouseUp(e.button);
     }
@@ -1560,20 +1595,28 @@
         garage.redo();
         return;
       }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        if (typeof garage.setShiftHeld === 'function') garage.setShiftHeld(true);
+      }
       if (!mod && !e.repeat) {
-        if (e.code === 'KeyR') {
+        if (e.code === 'Digit1') {
+          garage.setTool('place');
+        } else if (e.code === 'Digit2') {
+          garage.setTool('rotate');
+        } else if (e.code === 'Digit3' || e.code === 'KeyX') {
+          garage.setTool('remove');
+        } else if (e.code === 'KeyR') {
           BC_AUDIO.unlock();
-          garage.rotateBlock();
-          syncGarageToolStates();
-        } else if (e.code === 'KeyF') {
-          BC_AUDIO.unlock();
-          garage.flipBlock();
-          syncGarageToolStates();
-        } else if (e.code === 'KeyX') {
+          if (typeof garage.cycleFocusedBlockDir === 'function') garage.cycleFocusedBlockDir();
+          else garage.rotateBlock();
+        } else if (e.code === 'KeyC') {
           BC_AUDIO.unlock();
           garage.toggleMirror();
-          syncGarageToolStates();
+        } else {
+          return;
         }
+        syncGarageToolStates();
+        renderGarageParts();
       }
       return;
     }
@@ -1615,6 +1658,9 @@
   });
 
   window.addEventListener('keyup', (e) => {
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && garage && typeof garage.setShiftHeld === 'function') {
+      garage.setShiftHeld(false);
+    }
     if (view === 'battle' && battle.active) {
       battle.onKeyUp(e.code);
     }
@@ -1622,6 +1668,7 @@
 
   window.addEventListener('blur', () => {
     hasLastPointer = false;
+    if (garage && typeof garage.setShiftHeld === 'function') garage.setShiftHeld(false);
     if (battle && typeof battle.onBlur === 'function') {
       battle.onBlur();
     }

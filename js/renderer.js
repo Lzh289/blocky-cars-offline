@@ -1,4 +1,4 @@
-/* Blocky Cars v3.0 — Pure WebGL 3D Voxel Renderer & Procedural Geometry Primitives */
+/* Blocky Cars v4.0 — Pure WebGL1 3D Voxel Renderer with Offline 4x4 Texture Atlas & 6-Dir Transforms */
 (function (global) {
   'use strict';
 
@@ -26,6 +26,20 @@
     if (r === 2) return [-x, -z];
     if (r === 3) return [-z, x];
     return [x, z];
+  }
+
+  function qRotVec(q, v) {
+    if (global.BC_MATH && global.BC_MATH.Quat) return global.BC_MATH.Quat.rotateVec3(q, v);
+    const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    const vx = v[0], vy = v[1], vz = v[2];
+    const tx = 2 * (qy * vz - qz * vy);
+    const ty = 2 * (qz * vx - qx * vz);
+    const tz = 2 * (qx * vy - qy * vx);
+    return [
+      vx + qw * tx + (qy * tz - qz * ty),
+      vy + qw * ty + (qz * tx - qx * tz),
+      vz + qw * tz + (qx * ty - qy * tx),
+    ];
   }
 
   const LocalMat4 = {
@@ -70,7 +84,6 @@
       let xz = u[0] * zy - u[1] * zx;
       let xl = Math.hypot(xx, xy, xz);
       if (xl < 1e-5) {
-        // Fallback up axis when eye-target is nearly vertical
         xx = 1; xy = 0; xz = 0;
       } else {
         xx /= xl; xy /= xl; xz /= xl;
@@ -175,10 +188,36 @@
     return (cx * n[0] + cy * n[1] + cz * n[2]) >= 0;
   }
 
+  /* Prevent fract(integer) wraparound at bottom of vertically-oriented side textures (e.g. GRASS_SIDE) */
+  function safeEndUv(scale) {
+    const s = scale || 1;
+    return s > 0.004 ? (s - 0.0015) : s;
+  }
+
   class MeshBuilder {
     constructor() {
       this.verts = [];
       this.count = 0;
+      this.currentTexId = -1;
+      this._localOffset = null;
+      this._localQuat = null;
+    }
+
+    setTex(texId) {
+      this.currentTexId = (texId === null || texId === undefined) ? -1 : texId;
+      return this;
+    }
+
+    setLocalTransform(cx, cy, cz, quat) {
+      this._localOffset = [cx || 0, cy || 0, cz || 0];
+      this._localQuat = quat || [0, 0, 0, 1];
+      return this;
+    }
+
+    clearLocalTransform() {
+      this._localOffset = null;
+      this._localQuat = null;
+      return this;
     }
 
     tri(p0, p1, p2, n, c, u0, u1, u2, emit) {
@@ -186,10 +225,25 @@
       const uv1 = u1 || [1, 0];
       const uv2 = u2 || [0, 1];
       const em = emit || 0;
+      const tid = this.currentTexId;
+
+      let a = p0, b = p1, d = p2, nn = n;
+      if (this._localQuat && this._localOffset) {
+        const q = this._localQuat;
+        const o = this._localOffset;
+        const ra = qRotVec(q, p0);
+        const rb = qRotVec(q, p1);
+        const rd = qRotVec(q, p2);
+        a = [o[0] + ra[0], o[1] + ra[1], o[2] + ra[2]];
+        b = [o[0] + rb[0], o[1] + rb[1], o[2] + rb[2]];
+        d = [o[0] + rd[0], o[1] + rd[1], o[2] + rd[2]];
+        nn = qRotVec(q, n);
+      }
+
       this.verts.push(
-        p0[0], p0[1], p0[2], n[0], n[1], n[2], c[0], c[1], c[2], uv0[0], uv0[1], em,
-        p1[0], p1[1], p1[2], n[0], n[1], n[2], c[0], c[1], c[2], uv1[0], uv1[1], em,
-        p2[0], p2[1], p2[2], n[0], n[1], n[2], c[0], c[1], c[2], uv2[0], uv2[1], em
+        a[0], a[1], a[2], nn[0], nn[1], nn[2], c[0], c[1], c[2], uv0[0], uv0[1], em, tid,
+        b[0], b[1], b[2], nn[0], nn[1], nn[2], c[0], c[1], c[2], uv1[0], uv1[1], em, tid,
+        d[0], d[1], d[2], nn[0], nn[1], nn[2], c[0], c[1], c[2], uv2[0], uv2[1], em, tid
       );
       this.count += 3;
     }
@@ -206,10 +260,9 @@
       }
     }
 
-    quad(p0, p1, p2, p3, n, c, uvScale, emit) {
-      const uv = uvScale || [1, 1];
+    /* Outward-verified quad with explicit per-vertex UVs */
+    _quadUV(p0, p1, p2, p3, u0, u1, u2, u3, n, c, emit) {
       const em = emit || 0;
-      const u0 = [0, 0], u1 = [uv[0], 0], u2 = [uv[0], uv[1]], u3 = [0, uv[1]];
       if (isCCW(p0, p1, p2, n)) {
         this.tri(p0, p1, p2, n, c, u0, u1, u2, em);
         this.tri(p0, p2, p3, n, c, u0, u2, u3, em);
@@ -219,19 +272,86 @@
       }
     }
 
+    quad(p0, p1, p2, p3, n, c, uvScale, emit) {
+      const uv = Array.isArray(uvScale) ? uvScale : (uvScale ? [uvScale, uvScale] : [1, 1]);
+      const uMax = uv[0] || 1;
+      const vMax = uv[1] !== undefined ? uv[1] : uMax;
+      const u0 = [0, 0], u1 = [uMax, 0], u2 = [uMax, vMax], u3 = [0, vMax];
+      this._quadUV(p0, p1, p2, p3, u0, u1, u2, u3, n, c, emit);
+    }
+
+    /* Side faces have top edge v=0 and bottom edge v=uvScale[1] (matches UNPACK_FLIP_Y_WEBGL=false) */
     box(cx, cy, cz, sx, sy, sz, rgb, emit, uvScale) {
       const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
       const x0 = cx - hx, x1 = cx + hx;
       const y0 = cy - hy, y1 = cy + hy;
       const z0 = cz - hz, z1 = cz + hz;
-      const uv = uvScale || [1, 1];
+      const uv = Array.isArray(uvScale) ? uvScale : (uvScale ? [uvScale, uvScale] : [1, 1]);
+      const su = safeEndUv(uv[0] || 1);
+      const sv = safeEndUv(uv[1] !== undefined ? uv[1] : (uv[0] || 1));
       const em = emit || 0;
-      this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], rgb, uv, em);
-      this.quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], rgb, uv, em);
-      this.quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], rgb, uv, em);
-      this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], rgb, uv, em);
-      this.quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], rgb, uv, em);
-      this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], rgb, uv, em);
+
+      // Side faces: top edge v=0, bottom edge v=sv
+      this._quadUV([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, sv], [su, sv], [su, 0], [0, 0], [0, 0, 1], rgb, em);
+      this._quadUV([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, sv], [su, sv], [su, 0], [0, 0], [0, 0, -1], rgb, em);
+      this._quadUV([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [0, sv], [su, sv], [su, 0], [0, 0], [1, 0, 0], rgb, em);
+      this._quadUV([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [0, sv], [su, sv], [su, 0], [0, 0], [-1, 0, 0], rgb, em);
+      // Top & bottom faces
+      this._quadUV([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 0], [su, 0], [su, sv], [0, sv], [0, 1, 0], rgb, em);
+      this._quadUV([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, 0], [su, 0], [su, sv], [0, sv], [0, -1, 0], rgb, em);
+    }
+
+    /* Per-face textured box: texMap { top?, bottom?, side?, front?, back?, left?, right?, all? }
+     * Side faces enforce top edge v=0, bottom edge v=uvScaleY so GRASS_SIDE grass overhang sits on top! */
+    boxFaces(cx, cy, cz, sx, sy, sz, rgb, texMap, uvScaleXZ, uvScaleY, emit) {
+      const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+      const x0 = cx - hx, x1 = cx + hx;
+      const y0 = cy - hy, y1 = cy + hy;
+      const z0 = cz - hz, z1 = cz + hz;
+      const em = emit || 0;
+      const tm = texMap || {};
+      const prevTex = this.currentTexId;
+      const fallback = tm.all !== undefined ? tm.all : prevTex;
+      const sideDef = tm.side !== undefined ? tm.side : fallback;
+
+      const tTop    = tm.top !== undefined ? tm.top : fallback;
+      const tBottom = tm.bottom !== undefined ? tm.bottom : fallback;
+      const tFront  = tm.front !== undefined ? tm.front : sideDef;
+      const tBack   = tm.back !== undefined ? tm.back : sideDef;
+      const tLeft   = tm.left !== undefined ? tm.left : sideDef;
+      const tRight  = tm.right !== undefined ? tm.right : sideDef;
+
+      const uxRaw = Array.isArray(uvScaleXZ) ? (uvScaleXZ[0] || 1) : (uvScaleXZ || 1);
+      const uzRaw = Array.isArray(uvScaleXZ) ? (uvScaleXZ[1] !== undefined ? uvScaleXZ[1] : uxRaw) : (uvScaleXZ || 1);
+      const vyRaw = Array.isArray(uvScaleY)
+        ? (uvScaleY[1] !== undefined ? uvScaleY[1] : (uvScaleY[0] || 1))
+        : (uvScaleY || 1);
+
+      const ux = safeEndUv(uxRaw);
+      const uz = safeEndUv(uzRaw);
+      const vy = safeEndUv(vyRaw);
+
+      // +Z Front (top edge y1 -> v=0, bottom edge y0 -> v=vy)
+      this.setTex(tFront);
+      this._quadUV([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, vy], [ux, vy], [ux, 0], [0, 0], [0, 0, 1], rgb, em);
+      // -Z Back
+      this.setTex(tBack);
+      this._quadUV([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, vy], [ux, vy], [ux, 0], [0, 0], [0, 0, -1], rgb, em);
+      // +X Left
+      this.setTex(tLeft);
+      this._quadUV([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [0, vy], [uz, vy], [uz, 0], [0, 0], [1, 0, 0], rgb, em);
+      // -X Right
+      this.setTex(tRight);
+      this._quadUV([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [0, vy], [uz, vy], [uz, 0], [0, 0], [-1, 0, 0], rgb, em);
+      // +Y Top
+      this.setTex(tTop);
+      this._quadUV([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 0], [ux, 0], [ux, uz], [0, uz], [0, 1, 0], rgb, em);
+      // -Y Bottom
+      this.setTex(tBottom);
+      this._quadUV([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, 0], [ux, 0], [ux, uz], [0, uz], [0, -1, 0], rgb, em);
+
+      this.currentTexId = prevTex;
+      return this;
     }
 
     /* 45-deg armor slope: rot=0 has high back (-Z) and slopes down toward +Z; flip=true mirrors along Y */
@@ -252,15 +372,15 @@
       };
 
       // Back (-Z local)
-      this.quad(pt(hx, -hy, -hz), pt(-hx, -hy, -hz), pt(-hx, hy, -hz), pt(hx, hy, -hz), nr(0, 0, -1), rgb, [1, 1], em);
+      this._quadUV(pt(hx, -hy, -hz), pt(-hx, -hy, -hz), pt(-hx, hy, -hz), pt(hx, hy, -hz), [0, 0.998], [0.998, 0.998], [0.998, 0], [0, 0], nr(0, 0, -1), rgb, em);
       // Base (-Y when !flip, +Y when flip)
-      this.quad(pt(-hx, -hy, -hz), pt(hx, -hy, -hz), pt(hx, -hy, hz), pt(-hx, -hy, hz), nr(0, -1, 0), rgb, [1, 1], em);
+      this._quadUV(pt(-hx, -hy, -hz), pt(hx, -hy, -hz), pt(hx, -hy, hz), pt(-hx, -hy, hz), [0, 0], [0.998, 0], [0.998, 0.998], [0, 0.998], nr(0, -1, 0), rgb, em);
       // Sloped face (facing +Y, +Z in unflipped local space)
       const sn = norm3(0, sz, sy);
-      this.quad(pt(-hx, -hy, hz), pt(hx, -hy, hz), pt(hx, hy, -hz), pt(-hx, hy, -hz), nr(sn[0], sn[1], sn[2]), rgb, [1, 1], em);
+      this._quadUV(pt(-hx, -hy, hz), pt(hx, -hy, hz), pt(hx, hy, -hz), pt(-hx, hy, -hz), [0, 0.998], [0.998, 0.998], [0.998, 0], [0, 0], nr(sn[0], sn[1], sn[2]), rgb, em);
       // +X and -X triangular side cheeks
-      this._triCCW(pt(hx, -hy, hz), pt(hx, -hy, -hz), pt(hx, hy, -hz), nr(1, 0, 0), rgb, [0, 0], [1, 0], [1, 1], em);
-      this._triCCW(pt(-hx, -hy, -hz), pt(-hx, -hy, hz), pt(-hx, hy, -hz), nr(-1, 0, 0), rgb, [0, 0], [1, 0], [0, 1], em);
+      this._triCCW(pt(hx, -hy, hz), pt(hx, -hy, -hz), pt(hx, hy, -hz), nr(1, 0, 0), rgb, [0, 0.998], [0.998, 0.998], [0.998, 0], em);
+      this._triCCW(pt(-hx, -hy, -hz), pt(-hx, -hy, hz), pt(-hx, hy, -hz), nr(-1, 0, 0), rgb, [0, 0.998], [0.998, 0.998], [0, 0], em);
     }
 
     /* Inner concave corner slope: union of rot=0 and rot=1 slopes (7 watertight faces) */
@@ -282,21 +402,14 @@
       const b00 = pt(-hx, -hy, -hz), b10 = pt(hx, -hy, -hz), b11 = pt(hx, -hy, hz), b01 = pt(-hx, -hy, hz);
       const t00 = pt(-hx, hy, -hz),  t10 = pt(hx, hy, -hz),  t01 = pt(-hx, hy, hz);
 
-      // Base
-      this.quad(b00, b10, b11, b01, nr(0, -1, 0), rgb);
-      // Full back (-Z)
-      this.quad(b10, b00, t00, t10, nr(0, 0, -1), rgb);
-      // Full right (-X)
-      this.quad(b00, b01, t01, t00, nr(-1, 0, 0), rgb);
-      // Top half-triangle (+Y)
-      this._triCCW(t00, t01, t10, nr(0, 1, 0), rgb, [0, 0], [0, 1], [1, 0]);
-      // Front triangle (+Z)
-      this._triCCW(b01, b11, t01, nr(0, 0, 1), rgb, [0, 0], [1, 0], [0, 1]);
-      // Left triangle (+X)
-      this._triCCW(b11, b10, t10, nr(1, 0, 0), rgb, [0, 0], [1, 0], [1, 1]);
-      // Corner bevel face (+X, +Y, +Z)
+      this.quad(b00, b10, b11, b01, nr(0, -1, 0), rgb, [0.998, 0.998]);
+      this.quad(b10, b00, t00, t10, nr(0, 0, -1), rgb, [0.998, 0.998]);
+      this.quad(b00, b01, t01, t00, nr(-1, 0, 0), rgb, [0.998, 0.998]);
+      this._triCCW(t00, t01, t10, nr(0, 1, 0), rgb, [0, 0], [0, 0.998], [0.998, 0]);
+      this._triCCW(b01, b11, t01, nr(0, 0, 1), rgb, [0, 0.998], [0.998, 0.998], [0, 0]);
+      this._triCCW(b11, b10, t10, nr(1, 0, 0), rgb, [0, 0.998], [0.998, 0.998], [0.998, 0]);
       const diagN = norm3(sy * sz, sx * sz, sx * sy);
-      this._triCCW(b11, t10, t01, nr(diagN[0], diagN[1], diagN[2]), rgb, [0.5, 0], [1, 1], [0, 1]);
+      this._triCCW(b11, t10, t01, nr(diagN[0], diagN[1], diagN[2]), rgb, [0.5, 0.998], [0.998, 0], [0, 0]);
     }
 
     /* Outer convex corner slope: intersection of rot=0 and rot=1 slopes (5 watertight faces) */
@@ -318,18 +431,13 @@
       const b00 = pt(-hx, -hy, -hz), b10 = pt(hx, -hy, -hz), b11 = pt(hx, -hy, hz), b01 = pt(-hx, -hy, hz);
       const apex = pt(-hx, hy, -hz);
 
-      // Base
-      this.quad(b00, b10, b11, b01, nr(0, -1, 0), rgb);
-      // Back (-Z) triangle
-      this._triCCW(b10, b00, apex, nr(0, 0, -1), rgb, [0, 0], [1, 0], [1, 1]);
-      // Right (-X) triangle
-      this._triCCW(b00, b01, apex, nr(-1, 0, 0), rgb, [0, 0], [1, 0], [0, 1]);
-      // Front slope (+Z, +Y)
+      this.quad(b00, b10, b11, b01, nr(0, -1, 0), rgb, [0.998, 0.998]);
+      this._triCCW(b10, b00, apex, nr(0, 0, -1), rgb, [0, 0.998], [0.998, 0.998], [0.998, 0]);
+      this._triCCW(b00, b01, apex, nr(-1, 0, 0), rgb, [0, 0.998], [0.998, 0.998], [0, 0]);
       const fn = norm3(0, sz, sy);
-      this._triCCW(b01, b11, apex, nr(fn[0], fn[1], fn[2]), rgb, [0, 0], [1, 0], [0, 1]);
-      // Left slope (+X, +Y)
+      this._triCCW(b01, b11, apex, nr(fn[0], fn[1], fn[2]), rgb, [0, 0.998], [0.998, 0.998], [0, 0]);
       const ln = norm3(sy, sx, 0);
-      this._triCCW(b11, b10, apex, nr(ln[0], ln[1], ln[2]), rgb, [0, 0], [1, 0], [1, 1]);
+      this._triCCW(b11, b10, apex, nr(ln[0], ln[1], ln[2]), rgb, [0, 0.998], [0.998, 0.998], [0.998, 0]);
     }
 
     /* Streamlined aerodynamic dual-taper wedge nose cone */
@@ -355,20 +463,14 @@
       const fBL = pt(tipX, -hy, hz), fBR = pt(-tipX, -hy, hz);
       const fTL = pt(tipX, tipY, hz), fTR = pt(-tipX, tipY, hz);
 
-      // Rear bulkhead (-Z)
-      this.quad(bBL, bBR, tBR, tBL, nr(0, 0, -1), rgb);
-      // Flat bottom (-Y)
-      this.quad(bBR, bBL, fBL, fBR, nr(0, -1, 0), rgb);
-      // Narrow blunt front nose tip (+Z)
-      this.quad(fBR, fBL, fTL, fTR, nr(0, 0, 1), shadeRgb(rgb, 0.92));
-      // Top swept deck (+Y, +Z)
+      this.quad(bBL, bBR, tBR, tBL, nr(0, 0, -1), rgb, [0.998, 0.998]);
+      this.quad(bBR, bBL, fBL, fBR, nr(0, -1, 0), rgb, [0.998, 0.998]);
+      this.quad(fBR, fBL, fTL, fTR, nr(0, 0, 1), shadeRgb(rgb, 0.94), [0.998, 0.998]);
       const topN = norm3(0, sz, sy * 0.84);
-      this.quad(fTR, fTL, tBL, tBR, nr(topN[0], topN[1], topN[2]), rgb);
-      // Left swept side (+X, +Z)
+      this.quad(fTR, fTL, tBL, tBR, nr(topN[0], topN[1], topN[2]), rgb, [0.998, 0.998]);
       const sideN = norm3(sz, sy * 0.14, (hx - tipX));
-      this.quad(fBL, bBL, tBL, fTL, nr(sideN[0], sideN[1], sideN[2]), rgb);
-      // Right swept side (-X, +Z)
-      this.quad(bBR, fBR, fTR, tBR, nr(-sideN[0], sideN[1], sideN[2]), rgb);
+      this.quad(fBL, bBL, tBL, fTL, nr(sideN[0], sideN[1], sideN[2]), rgb, [0.998, 0.998]);
+      this.quad(bBR, fBR, fTR, tBR, nr(-sideN[0], sideN[1], sideN[2]), rgb, [0.998, 0.998]);
     }
 
     /* Closed polygonal cylinder along axis 'x' | 'y' | 'z' */
@@ -408,52 +510,48 @@
         const p0Pos = mapPt(c0 * radius, s0 * radius, half);
 
         const sideN = mapNorm(Math.cos(am), Math.sin(am), 0);
-        this.quad(p0Neg, p1Neg, p1Pos, p0Pos, sideN, rgb, [1, 1], em);
+        this.quad(p0Neg, p1Neg, p1Pos, p0Pos, sideN, rgb, [0.998, 0.998], em);
 
-        // Positive and negative end caps
-        this._triCCW(centerPos, p0Pos, p1Pos, capPosN, capRgb, [0.5, 0.5], [0.5 + c0 * 0.5, 0.5 + s0 * 0.5], [0.5 + c1 * 0.5, 0.5 + s1 * 0.5], em);
-        this._triCCW(centerNeg, p1Neg, p0Neg, capNegN, capRgb, [0.5, 0.5], [0.5 + c1 * 0.5, 0.5 + s1 * 0.5], [0.5 + c0 * 0.5, 0.5 + s0 * 0.5], em);
+        this._triCCW(centerPos, p0Pos, p1Pos, capPosN, capRgb, [0.5, 0.5], [0.5 + c0 * 0.48, 0.5 + s0 * 0.48], [0.5 + c1 * 0.48, 0.5 + s1 * 0.48], em);
+        this._triCCW(centerNeg, p1Neg, p0Neg, capNegN, capRgb, [0.5, 0.5], [0.5 + c1 * 0.48, 0.5 + s1 * 0.48], [0.5 + c0 * 0.48, 0.5 + s0 * 0.48], em);
       }
     }
 
     /* World ramp rising from yLow to yHigh along dir ('+z' | '-z' | '+x' | '-x') */
     worldRamp(cx, cz, sx, sz, yLow, yHigh, dir, rgb, sideRgb) {
-      const sc = sideRgb || shadeRgb(rgb, 0.78);
+      const sc = sideRgb || shadeRgb(rgb, 0.80);
       const x0 = cx - sx * 0.5, x1 = cx + sx * 0.5;
       const z0 = cz - sz * 0.5, z1 = cz + sz * 0.5;
       const h = yHigh - yLow;
-      const uvSlope = [Math.max(1, Math.round(sx / 3)), Math.max(1, Math.round(sz / 3))];
+      const uW = safeEndUv(Math.max(1, Math.round(sx / 3)));
+      const uD = safeEndUv(Math.max(1, Math.round(sz / 3)));
+      const uH = safeEndUv(Math.max(1, Math.round(Math.abs(h) / 3)));
 
       if (dir === '+z') {
-        // Low at z0, high at z1
         const nSlope = norm3(0, sz, -h);
-        this.quad([x0, yLow, z0], [x1, yLow, z0], [x1, yHigh, z1], [x0, yHigh, z1], nSlope, rgb, uvSlope);
-        this.quad([x0, yLow, z1], [x1, yLow, z1], [x1, yHigh, z1], [x0, yHigh, z1], [0, 0, 1], sc);
-        this._triCCW([x1, yLow, z0], [x1, yLow, z1], [x1, yHigh, z1], [1, 0, 0], sc, [0, 0], [1, 0], [1, 1]);
-        this._triCCW([x0, yLow, z1], [x0, yLow, z0], [x0, yHigh, z1], [-1, 0, 0], sc, [0, 0], [1, 0], [0, 1]);
+        this.quad([x0, yLow, z0], [x1, yLow, z0], [x1, yHigh, z1], [x0, yHigh, z1], nSlope, rgb, [uW, uD]);
+        this._quadUV([x0, yLow, z1], [x1, yLow, z1], [x1, yHigh, z1], [x0, yHigh, z1], [0, uH], [uW, uH], [uW, 0], [0, 0], [0, 0, 1], sc);
+        this._triCCW([x1, yLow, z0], [x1, yLow, z1], [x1, yHigh, z1], [1, 0, 0], sc, [0, uH], [uD, uH], [uD, 0]);
+        this._triCCW([x0, yLow, z1], [x0, yLow, z0], [x0, yHigh, z1], [-1, 0, 0], sc, [0, uH], [uD, uH], [0, 0]);
       } else if (dir === '-z') {
-        // Low at z1, high at z0
         const nSlope = norm3(0, sz, h);
-        this.quad([x1, yLow, z1], [x0, yLow, z1], [x0, yHigh, z0], [x1, yHigh, z0], nSlope, rgb, uvSlope);
-        this.quad([x1, yLow, z0], [x0, yLow, z0], [x0, yHigh, z0], [x1, yHigh, z0], [0, 0, -1], sc);
-        this._triCCW([x1, yLow, z0], [x1, yLow, z1], [x1, yHigh, z0], [1, 0, 0], sc, [0, 0], [1, 0], [0, 1]);
-        this._triCCW([x0, yLow, z1], [x0, yLow, z0], [x0, yHigh, z0], [-1, 0, 0], sc, [0, 0], [1, 0], [1, 1]);
+        this.quad([x1, yLow, z1], [x0, yLow, z1], [x0, yHigh, z0], [x1, yHigh, z0], nSlope, rgb, [uW, uD]);
+        this._quadUV([x1, yLow, z0], [x0, yLow, z0], [x0, yHigh, z0], [x1, yHigh, z0], [0, uH], [uW, uH], [uW, 0], [0, 0], [0, 0, -1], sc);
+        this._triCCW([x1, yLow, z0], [x1, yLow, z1], [x1, yHigh, z0], [1, 0, 0], sc, [0, uH], [uD, uH], [0, 0]);
+        this._triCCW([x0, yLow, z1], [x0, yLow, z0], [x0, yHigh, z0], [-1, 0, 0], sc, [0, uH], [uD, uH], [uD, 0]);
       } else if (dir === '+x') {
-        // Low at x0, high at x1
         const nSlope = norm3(-h, sx, 0);
-        this.quad([x0, yLow, z1], [x0, yLow, z0], [x1, yHigh, z0], [x1, yHigh, z1], nSlope, rgb, [uvSlope[1], uvSlope[0]]);
-        this.quad([x1, yLow, z1], [x1, yLow, z0], [x1, yHigh, z0], [x1, yHigh, z1], [1, 0, 0], sc);
-        this._triCCW([x0, yLow, z1], [x1, yLow, z1], [x1, yHigh, z1], [0, 0, 1], sc, [0, 0], [1, 0], [1, 1]);
-        this._triCCW([x1, yLow, z0], [x0, yLow, z0], [x1, yHigh, z0], [0, 0, -1], sc, [0, 0], [1, 0], [0, 1]);
+        this.quad([x0, yLow, z1], [x0, yLow, z0], [x1, yHigh, z0], [x1, yHigh, z1], nSlope, rgb, [uD, uW]);
+        this._quadUV([x1, yLow, z1], [x1, yLow, z0], [x1, yHigh, z0], [x1, yHigh, z1], [0, uH], [uD, uH], [uD, 0], [0, 0], [1, 0, 0], sc);
+        this._triCCW([x0, yLow, z1], [x1, yLow, z1], [x1, yHigh, z1], [0, 0, 1], sc, [0, uH], [uW, uH], [uW, 0]);
+        this._triCCW([x1, yLow, z0], [x0, yLow, z0], [x1, yHigh, z0], [0, 0, -1], sc, [0, uH], [uW, uH], [0, 0]);
       } else {
-        // '-x': Low at x1, high at x0
         const nSlope = norm3(h, sx, 0);
-        this.quad([x1, yLow, z0], [x1, yLow, z1], [x0, yHigh, z1], [x0, yHigh, z0], nSlope, rgb, [uvSlope[1], uvSlope[0]]);
-        this.quad([x0, yLow, z0], [x0, yLow, z1], [x0, yHigh, z1], [x0, yHigh, z0], [-1, 0, 0], sc);
-        this._triCCW([x0, yLow, z1], [x1, yLow, z1], [x0, yHigh, z1], [0, 0, 1], sc, [0, 0], [1, 0], [0, 1]);
-        this._triCCW([x1, yLow, z0], [x0, yLow, z0], [x0, yHigh, z0], [0, 0, -1], sc, [0, 0], [1, 0], [1, 1]);
+        this.quad([x1, yLow, z0], [x1, yLow, z1], [x0, yHigh, z1], [x0, yHigh, z0], nSlope, rgb, [uD, uW]);
+        this._quadUV([x0, yLow, z0], [x0, yLow, z1], [x0, yHigh, z1], [x0, yHigh, z0], [0, uH], [uD, uH], [uD, 0], [0, 0], [-1, 0, 0], sc);
+        this._triCCW([x0, yLow, z1], [x1, yLow, z1], [x0, yHigh, z1], [0, 0, 1], sc, [0, uH], [uW, uH], [0, 0]);
+        this._triCCW([x1, yLow, z0], [x0, yLow, z0], [x0, yHigh, z0], [0, 0, -1], sc, [0, uH], [uW, uH], [uW, 0]);
       }
-      // Bottom closure
       this.quad([x0, yLow, z0], [x1, yLow, z0], [x1, yLow, z1], [x0, yLow, z1], [0, -1, 0], sc);
     }
 
@@ -494,7 +592,7 @@
           const p01 = ringPt(a0, b1);
           const cb = Math.cos(bm);
           const n = norm3(cb * Math.cos(am), cb * Math.sin(am), Math.sin(bm));
-          this.quad(p00, p10, p11, p01, mapNorm(n[0], n[1], n[2]), rgb, [1, 1], em);
+          this.quad(p00, p10, p11, p01, mapNorm(n[0], n[1], n[2]), rgb, [0.998, 0.998], em);
         }
       }
     }
@@ -508,9 +606,10 @@
     }
   }
 
-  /* Procedural UV Sphere & Cone builders for shared renderer primitives */
+  /* Procedural UV Sphere & Cone builders for shared renderer primitives (52B format, aTexId=-1) */
   function buildUnitSphere(gl, latSegs, lonSegs) {
     const mb = new MeshBuilder();
+    mb.setTex(-1);
     const white = [1, 1, 1];
     for (let lat = 0; lat < latSegs; lat++) {
       const t0 = (lat / latSegs) * Math.PI;
@@ -542,6 +641,7 @@
   /* Unit cone: base circle (radius 1) at z=0, apex at z=+1 along +Z */
   function buildUnitCone(gl, segs) {
     const mb = new MeshBuilder();
+    mb.setTex(-1);
     const white = [1, 1, 1];
     const apex = [0, 0, 1];
     const baseCenter = [0, 0, 0];
@@ -558,13 +658,14 @@
     return mb.build(gl);
   }
 
-  /* Upgraded WebGL Shaders: micro-bevel, directional + hemisphere + subtle Blinn-Phong + Fresnel rim + emit + flash + fog + soft shadow */
+  /* v4.0 WebGL1 Shaders: 52B stride with aTexId + 4x4 offline atlas sampling (pad=0.002) + softened textured bevel */
   const VERT_SRC = `
     attribute vec3 aPos;
     attribute vec3 aNormal;
     attribute vec3 aColor;
     attribute vec2 aUv;
     attribute float aEmit;
+    attribute float aTexId;
 
     uniform mat4 uViewProj;
     uniform mat4 uModel;
@@ -574,6 +675,7 @@
     varying vec3 vColor;
     varying vec2 vUv;
     varying float vEmit;
+    varying float vTexId;
     varying vec3 vWorldPos;
 
     void main() {
@@ -583,6 +685,7 @@
       vColor = aColor;
       vUv = aUv;
       vEmit = aEmit;
+      vTexId = aTexId;
       gl_Position = uViewProj * wp;
     }
   `;
@@ -594,8 +697,10 @@
     varying vec3 vColor;
     varying vec2 vUv;
     varying float vEmit;
+    varying float vTexId;
     varying vec3 vWorldPos;
 
+    uniform sampler2D uAtlas;
     uniform vec3 uSunDir;
     uniform vec3 uSunColor;
     uniform vec3 uSkyColor;
@@ -622,17 +727,28 @@
       }
 
       vec3 baseCol = vColor * uTint;
+      float hasTex = step(-0.5, vTexId);
+      if (hasTex > 0.5) {
+        float tid = floor(vTexId + 0.5);
+        float col = mod(tid, 4.0);
+        float row = floor(tid / 4.0);
+        vec2 localUv = fract(vUv);
+        float pad = 0.002;
+        vec2 tileUv = (vec2(col, row) + mix(vec2(pad), vec2(1.0 - pad), localUv)) * 0.25;
+        baseCol *= texture2D(uAtlas, tileUv).rgb;
+      }
 
-      // Procedural voxel micro-bevel shading along UV face edges
+      // Procedural voxel micro-bevel shading (softened when pixel texture is active)
       float edgeShade = 1.0;
-      if (uBevel > 0.04) {
+      float effBevel = uBevel * mix(1.0, 0.36, hasTex);
+      if (effBevel > 0.03) {
         vec2 f = fract(vUv);
         vec2 d = min(f, 1.0 - f);
         float border = min(d.x, d.y);
-        float seam = smoothstep(0.0, 0.052, border);
-        float innerRim = smoothstep(0.052, 0.105, border) - seam;
-        float s = mix(0.81, 1.0, seam) + innerRim * 0.065;
-        edgeShade = mix(1.0, s, uBevel);
+        float seam = smoothstep(0.0, 0.048, border);
+        float innerRim = smoothstep(0.048, 0.10, border) - seam;
+        float s = mix(0.83, 1.0, seam) + innerRim * 0.055;
+        edgeShade = mix(1.0, s, effBevel);
       }
 
       vec3 finalCol;
@@ -645,15 +761,15 @@
 
         // Sky / ground hemisphere fill
         float hemi = n.y * 0.5 + 0.5;
-        vec3 amb = mix(uGroundColor, uSkyColor, hemi) * 0.60;
+        vec3 amb = mix(uGroundColor, uSkyColor, hemi) * 0.62;
 
         // Subtle crisp Blinn-Phong specular highlight + Fresnel rim
         vec3 viewDir = normalize(uEyePos - vWorldPos);
         vec3 halfDir = normalize(uSunDir + viewDir);
         float spec = pow(max(dot(n, halfDir), 0.0), 26.0) * 0.14 * ndl;
-        float rim = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0) * 0.24;
+        float rim = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0) * 0.22;
 
-        vec3 lit = baseCol * edgeShade * (amb + uSunColor * diff) + uSunColor * spec + uSkyColor * rim * 0.48;
+        vec3 lit = baseCol * edgeShade * (amb + uSunColor * diff) + uSunColor * spec + uSkyColor * rim * 0.44;
         finalCol = mix(lit, baseCol * 1.28, vEmit * 0.68);
       }
 
@@ -707,11 +823,13 @@
         color: gl.getAttribLocation(prog, 'aColor'),
         uv: gl.getAttribLocation(prog, 'aUv'),
         emit: gl.getAttribLocation(prog, 'aEmit'),
+        texId: gl.getAttribLocation(prog, 'aTexId'),
       };
       this.uniforms = {
         viewProj: gl.getUniformLocation(prog, 'uViewProj'),
         model: gl.getUniformLocation(prog, 'uModel'),
         normalMat: gl.getUniformLocation(prog, 'uNormalMat'),
+        atlas: gl.getUniformLocation(prog, 'uAtlas'),
         sunDir: gl.getUniformLocation(prog, 'uSunDir'),
         sunColor: gl.getUniformLocation(prog, 'uSunColor'),
         skyColor: gl.getUniformLocation(prog, 'uSkyColor'),
@@ -735,20 +853,25 @@
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-      // Pre-built shared geometry primitives (required by TECH_CONTRACT §3.5)
+      // Initialize offline 4x4 texture atlas on TEXTURE0 (1x1 white placeholder -> Base64 ATLAS_URI)
+      this.atlasLoaded = false;
+      this.atlasTex = this._initAtlasTexture(gl);
+      gl.uniform1i(this.uniforms.atlas, 0);
+
+      // Pre-built shared geometry primitives (52B stride, aTexId = -1)
       const uc = new MeshBuilder();
-      uc.box(0, 0, 0, 1, 1, 1, [1, 1, 1]);
+      uc.setTex(-1).box(0, 0, 0, 1, 1, 1, [1, 1, 1]);
       this.unitCube = uc.build(gl);
 
       const fq = new MeshBuilder();
-      fq.quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 0, -0.5], [0, 1, 0], [1, 1, 1]);
+      fq.setTex(-1).quad([-0.5, 0, -0.5], [-0.5, 0, 0.5], [0.5, 0, 0.5], [0.5, 0, -0.5], [0, 1, 0], [1, 1, 1]);
       this.flatQuad = fq.build(gl);
 
       this.sphereMesh = buildUnitSphere(gl, 10, 16);
       this.coneMesh = buildUnitCone(gl, 12);
 
       const rm = new MeshBuilder();
-      rm.torusRing(0, 0, 0, 1.0, 0.10, 24, 'y', [1, 1, 1], 0.92);
+      rm.setTex(-1).torusRing(0, 0, 0, 1.0, 0.10, 24, 'y', [1, 1, 1], 0.92);
       this.ringMesh = rm.build(gl);
 
       this.width = 1;
@@ -768,9 +891,42 @@
         sun: [1.05, 0.97, 0.86],
         sunDir: [0.54, 0.84, 0.36],
         ground: [0.48, 0.54, 0.62],
-        fogStart: 90,
-        fogEnd: 290,
+        fogStart: 105,
+        fogEnd: 360,
       });
+    }
+
+    _initAtlasTexture(gl) {
+      const tex = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      // 1x1 pure white fallback prevents black frames before async Base64 image decode finishes
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      const self = this;
+      const uri = global.BC_TEXTURES && global.BC_TEXTURES.ATLAS_URI;
+      if (uri && typeof global.Image !== 'undefined') {
+        const img = new global.Image();
+        img.onload = function () {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          // No generateMipmap: prevents 4x4 atlas cross-tile bleeding in WebGL1
+          self.atlasLoaded = true;
+        };
+        img.src = uri;
+      }
+      return tex;
     }
 
     setTheme(theme) {
@@ -784,8 +940,8 @@
       gl.uniform3fv(this.uniforms.skyColor, theme.sky || [0.48, 0.76, 0.98]);
       gl.uniform3fv(this.uniforms.groundColor, theme.ground || [0.48, 0.54, 0.62]);
       gl.uniform3fv(this.uniforms.fogColor, theme.fog || [0.75, 0.85, 0.96]);
-      gl.uniform1f(this.uniforms.fogStart, theme.fogStart !== undefined ? theme.fogStart : 85);
-      gl.uniform1f(this.uniforms.fogEnd, theme.fogEnd !== undefined ? theme.fogEnd : 280);
+      gl.uniform1f(this.uniforms.fogStart, theme.fogStart !== undefined ? theme.fogStart : 100);
+      gl.uniform1f(this.uniforms.fogEnd, theme.fogEnd !== undefined ? theme.fogEnd : 360);
     }
 
     resize() {
@@ -809,7 +965,8 @@
       this.target = target;
       const aspect = Math.max(0.2, this.width / Math.max(1, this.height));
       const fov = (fovDeg === undefined ? 58 : fovDeg) * Math.PI / 180;
-      this.proj = M.perspective(fov, aspect, 0.22, 480);
+      // Extended far clip to 640m to cleanly cover v4.0 expanded 370m maps & distant mountains
+      this.proj = M.perspective(fov, aspect, 0.22, 640);
       this.view = M.lookAt(eye, target, up || [0, 1, 0]);
       this.viewProj = M.multiply(this.proj, this.view);
       this.invViewProj = M.invert(this.viewProj);
@@ -821,13 +978,16 @@
       gl.clearColor(c[0], c[1], c[2], 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(this.prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
+      gl.uniform1i(this.uniforms.atlas, 0);
       gl.uniformMatrix4fv(this.uniforms.viewProj, false, this.viewProj);
       gl.uniform3fv(this.uniforms.eyePos, this.eye);
     }
 
     _bind(mesh) {
       const gl = this.gl;
-      const stride = 48;
+      const stride = 52; // 13 floats: pos(3) + normal(3) + color(3) + uv(2) + emit(1) + texId(1)
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
       gl.enableVertexAttribArray(this.attribs.pos);
       gl.vertexAttribPointer(this.attribs.pos, 3, gl.FLOAT, false, stride, 0);
@@ -839,6 +999,10 @@
       gl.vertexAttribPointer(this.attribs.uv, 2, gl.FLOAT, false, stride, 36);
       gl.enableVertexAttribArray(this.attribs.emit);
       gl.vertexAttribPointer(this.attribs.emit, 1, gl.FLOAT, false, stride, 44);
+      if (this.attribs.texId >= 0) {
+        gl.enableVertexAttribArray(this.attribs.texId);
+        gl.vertexAttribPointer(this.attribs.texId, 1, gl.FLOAT, false, stride, 48);
+      }
     }
 
     drawMesh(mesh, modelMat, opts) {
