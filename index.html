@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>BLOCKY CARS v3.0 · 3D 物理载具建造与多栖对抗</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1220'/%3E%3Cpath d='M16 5L6 10.5v11L16 27l10-5.5v-11L16 5z' fill='none' stroke='%23f4b740' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M16 27V16m10-5.5L16 16 6 10.5' fill='none' stroke='%23f4b740' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <canvas id="gl-canvas" aria-label="3D 物理载具实时渲染视口"></canvas>
+  <canvas id="overlay-canvas" aria-hidden="true"></canvas>
+
+  <!-- =========================================================
+       1. MAIN LOBBY
+       ========================================================= -->
+  <section id="lobby-screen" class="screen" aria-label="主大厅">
+    <header class="lobby-topbar glass">
+      <div class="lobby-brand">
+        <div class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M12 22V12"/>
+            <path d="M21 7l-9 5-9-5"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <h1>BLOCKY CARS <span>v3.0</span></h1>
+          <span class="offline-tag">纯离线物理引擎</span>
+        </div>
+      </div>
+
+      <div class="badge-row">
+        <div class="stat-badge lvl" id="ui-level-badge" title="指挥官等级">
+          <span class="badge-label">LV</span>
+          <span id="ui-level">1</span>
+        </div>
+        <div class="stat-badge coins" title="金币">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
+          <span id="ui-coins">800</span>
+        </div>
+        <div class="stat-badge gems" title="宝石">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="12 2 21 9 12 22 3 9"/></svg>
+          <span id="ui-gems">60</span>
+        </div>
+        <button id="mute-btn" class="btn-icon" type="button" title="切换静音 (M)" aria-label="切换静音">
+          <svg class="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg class="icon-sound-off hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="lobby-left-col">
+      <nav class="lobby-nav glass" aria-label="主功能导航">
+        <button type="button" class="nav-item active" data-tab="lobby">
+          <span class="nav-label">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            出战大厅
+          </span>
+          <span class="nav-pill">4 模式</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="garage">
+          <span class="nav-label">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            3D 车库工坊
+          </span>
+          <span class="nav-pill">40 部件</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="chests">
+          <span class="nav-label">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+            宝箱与任务
+          </span>
+          <span class="nav-pill" id="mission-dot">开箱</span>
+        </button>
+      </nav>
+
+      <div class="lobby-vehicle-card glass" aria-label="当前展台载具简报">
+        <div class="lvc-head">
+          <strong id="lobby-veh-name">钢铁堡垒 MK-IV</strong>
+          <span class="class-chip" id="lobby-veh-class">重装主战坦克</span>
+        </div>
+        <div class="lvc-metrics">
+          <div class="lvc-metric"><span>耐久</span><strong id="lobby-veh-hp">0</strong></div>
+          <div class="lvc-metric"><span>质量</span><strong id="lobby-veh-mass">0t</strong></div>
+          <div class="lvc-metric"><span>火力</span><strong id="lobby-veh-dps">0</strong></div>
+          <div class="lvc-metric"><span>推重比</span><strong id="lobby-veh-twr">--</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="lobby-stage-caption" aria-hidden="true">
+      <span>3D 实时物理载具展台 · 切换底部 6 车位预览不同推进构型</span>
+    </div>
+
+    <aside class="lobby-right glass" aria-label="玩法模式与立体地图">
+      <div class="panel-group">
+        <h2 class="sec-title">载具玩法模式</h2>
+        <div class="mode-grid" id="mode-list" role="radiogroup" aria-label="选择玩法模式">
+          <button type="button" class="mode-card active" data-mode="sandbox">
+            <div class="mode-card-head">
+              <strong>物理试驾沙盒</strong>
+              <span class="mode-tag sandbox">试驾</span>
+            </div>
+            <span>跑道起飞 · 磁悬障碍坡 · 高空穿环 · 靶车拆块实验</span>
+          </button>
+          <button type="button" class="mode-card" data-mode="team">
+            <div class="mode-card-head">
+              <strong>4v4 立体团战</strong>
+              <span class="mode-tag">20 杀</span>
+            </div>
+            <span>坦克 · 磁悬艇 · 武直 · 战机多栖混编 AI 对决</span>
+          </button>
+          <button type="button" class="mode-card" data-mode="deathmatch">
+            <div class="mode-card-head">
+              <strong>8人载具死斗</strong>
+              <span class="mode-tag">12 杀</span>
+            </div>
+            <span>全员独立混战 · 精准打断部件触发断连爆散</span>
+          </button>
+          <button type="button" class="mode-card" data-mode="race">
+            <div class="mode-card-head">
+              <strong>极速拉力竞速</strong>
+              <span class="mode-tag race">3 圈</span>
+            </div>
+            <span>12 道检查点高速漂移 · 氮气加速带与武器干扰</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="panel-group">
+        <h2 class="sec-title">3D 立体地图</h2>
+        <div class="map-grid" id="map-list" role="radiogroup" aria-label="选择 3D 地图">
+          <button type="button" class="map-card active" data-map="proving_ground">
+            <strong>试驾沙盒场</strong>
+            <span>跑道 · 跳台 · 穿环</span>
+          </button>
+          <button type="button" class="map-card" data-map="skyport_city">
+            <strong>云港都市</strong>
+            <span>双层立交 · 摩天楼</span>
+          </button>
+          <button type="button" class="map-card" data-map="neon_circuit">
+            <strong>霓虹赛道</strong>
+            <span>高速闭环 · 飞跃坡</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <footer class="lobby-footer glass">
+      <div class="slot-bar" id="lobby-slot-bar" role="group" aria-label="6 套预设载具车位"></div>
+      <div class="lobby-play-group">
+        <button id="lobby-test-btn" class="btn-secondary btn-test" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+          物理试驾
+        </button>
+        <button id="lobby-play-btn" class="btn-primary" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          立即开战
+        </button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- =========================================================
+       2. 3D GARAGE WORKSHOP
+       ========================================================= -->
+  <section id="garage-screen" class="screen hidden" aria-label="3D 车库工坊">
+    <header class="garage-header glass">
+      <div class="garage-header-left">
+        <button class="btn-secondary back-lobby-btn" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+          返回大厅
+        </button>
+        <div class="slot-name-wrap">
+          <label for="g-slot-name" class="sr-only">载具名称</label>
+          <input id="g-slot-name" class="slot-name-input" type="text" maxlength="18" value="钢铁堡垒 MK-IV" aria-label="编辑当前车位名称" />
+        </div>
+      </div>
+
+      <div class="slot-bar compact" id="garage-slot-bar" role="group" aria-label="切换车库车位"></div>
+
+      <div class="garage-header-right">
+        <button id="g-blueprint-btn" class="btn-secondary btn-sm" type="button" title="导入或导出蓝图 JSON">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          蓝图 JSON
+        </button>
+        <button id="g-unlock-all-btn" class="btn-secondary btn-sm btn-sandbox-unlock" type="button" title="创意沙盒一键解锁全部 40 种零件">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+          沙盒全解锁
+        </button>
+        <div class="badge-row compact">
+          <div class="stat-badge coins" title="金币">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
+            <span id="g-coins">800</span>
+          </div>
+          <div class="stat-badge gems" title="宝石">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><polygon points="12 2 21 9 12 22 3 9"/></svg>
+            <span id="g-gems">60</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <aside class="garage-left glass" aria-label="零件目录与建造工具">
+      <div class="panel-group tight">
+        <div class="sec-head">
+          <h2 class="sec-title">建造工具</h2>
+          <span class="sec-meta" id="g-transform-meta">朝向 0° · 正置</span>
+        </div>
+        <div class="tool-row">
+          <button type="button" class="tool-btn active" data-tool="place">搭建</button>
+          <button type="button" class="tool-btn" data-tool="paint">涂装</button>
+          <button type="button" class="tool-btn" data-tool="pick">吸管</button>
+          <button type="button" class="tool-btn" data-tool="delete">拆除</button>
+        </div>
+        <div class="tool-row">
+          <button type="button" class="tool-btn active" id="mirror-btn" title="左右镜像对称开关 (X)">对称 X</button>
+          <button type="button" class="tool-btn" id="g-rot-btn" title="旋转当前零件 90° (R)">旋转 R</button>
+          <button type="button" class="tool-btn" id="g-flip-btn" title="上下翻转当前斜甲/部件 (F)">翻转 F</button>
+          <button type="button" class="tool-btn active" id="g-indicators-btn" title="显示 3D 质心/推力心/升力心">物理心</button>
+        </div>
+      </div>
+
+      <div class="panel-group tight">
+        <h2 class="sec-title">16 色工业涂装</h2>
+        <div class="color-grid" id="garage-colors" role="group" aria-label="16 色涂装板"></div>
+      </div>
+
+      <div class="panel-group parts-group">
+        <div class="sec-head">
+          <h2 class="sec-title">6 大分类 · 40 种模块</h2>
+          <span class="sec-meta" id="g-unlock-progress">27/40</span>
+        </div>
+        <div class="cat-row" id="garage-cats" role="tablist" aria-label="零件分类"></div>
+        <div class="part-list" id="garage-parts" role="list"></div>
+      </div>
+    </aside>
+
+    <div class="garage-center-overlays">
+      <div class="physics-legend glass" id="g-physics-legend" aria-label="3D 物理中心图例">
+        <span class="legend-item"><i class="dot com"></i>CoM 质心</span>
+        <span class="legend-item"><i class="dot cot"></i>CoT 推力心</span>
+        <span class="legend-item"><i class="dot col"></i>CoL 升力心</span>
+      </div>
+      <div class="garage-hint">
+        左键操作 · 拖拽旋转 · 滚轮缩放 · 右键拆除 · R 旋转 · F 翻转 · X 对称 · Ctrl+Z/Y 撤销重做
+      </div>
+    </div>
+
+    <aside class="garage-right glass" aria-label="实时物理工程遥测">
+      <div class="telemetry-head">
+        <div class="class-badge" id="g-class">重装主战坦克</div>
+        <span class="profile-tag" id="g-profile">轮履操控</span>
+      </div>
+
+      <div class="stat-list">
+        <div class="stat-item">
+          <div class="stat-row"><span>结构耐久 HP</span><strong id="g-hp">0</strong></div>
+          <div class="stat-bar"><i id="gb-hp"></i></div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-row"><span>能量护盾</span><strong id="g-shield">0</strong></div>
+          <div class="stat-bar"><i class="shield" id="gb-shield"></i></div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-row"><span>总质量 / 方块</span><strong id="g-mass">0t · 0/120</strong></div>
+          <div class="stat-bar"><i class="mass" id="gb-count"></i></div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-row"><span>总火力 DPS</span><strong id="g-dps">0</strong></div>
+          <div class="stat-bar"><i class="dps" id="gb-dps"></i></div>
+        </div>
+      </div>
+
+      <div class="panel-group tight">
+        <h3 class="sec-title">物理动力比与气动遥测</h3>
+        <div class="phys-grid">
+          <div class="phys-cell">
+            <span>推重比 TWR</span>
+            <strong id="g-twr">--</strong>
+          </div>
+          <div class="phys-cell">
+            <span>加力 TWR</span>
+            <strong id="g-boost-twr">--</strong>
+          </div>
+          <div class="phys-cell">
+            <span>悬浮裕度</span>
+            <strong id="g-hover-ratio">--</strong>
+          </div>
+          <div class="phys-cell">
+            <span>旋翼升力比</span>
+            <strong id="g-rotor-ratio">--</strong>
+          </div>
+        </div>
+        <div class="phys-submeta" id="g-aero-meta">能源 100 · 散热 12/s · 翼面 0.0m²</div>
+      </div>
+
+      <div class="panel-group tight">
+        <h3 class="sec-title">工程诊断</h3>
+        <div class="warning-list" id="g-warnings" aria-live="polite"></div>
+      </div>
+
+      <div class="feedback-box" id="g-feedback" role="status" aria-live="polite">
+        选择零件点击载具表面搭建；观察 CoM/CoT/CoL 对齐以优化飞行与悬浮平衡。
+      </div>
+    </aside>
+
+    <footer class="garage-footer glass">
+      <div class="footer-actions">
+        <button id="g-undo-btn" class="btn-secondary btn-sm" type="button" title="撤销 (Ctrl+Z)">撤销</button>
+        <button id="g-redo-btn" class="btn-secondary btn-sm" type="button" title="重做 (Ctrl+Y)">重做</button>
+        <button id="g-reset-btn" class="btn-secondary btn-sm" type="button">恢复预设</button>
+        <button id="g-clear-btn" class="btn-secondary btn-sm btn-danger" type="button">清空重拼</button>
+      </div>
+      <div class="footer-actions">
+        <button id="g-test-btn" class="btn-secondary btn-test" type="button">立即试驾测试</button>
+        <button id="g-play-btn" class="btn-primary" type="button">保存并开战</button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- =========================================================
+       3. CHESTS & OFFLINE MISSIONS
+       ========================================================= -->
+  <section id="chests-screen" class="screen center-panel-screen hidden" aria-label="补给宝箱与离线任务">
+    <header class="drawer-header glass">
+      <div class="garage-header-left">
+        <button class="btn-secondary back-lobby-btn" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+          返回大厅
+        </button>
+        <h2 class="header-title">补给宝箱与离线循环任务</h2>
+      </div>
+      <div class="badge-row">
+        <div class="stat-badge coins">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
+          <span id="c-coins">800</span>
+        </div>
+        <div class="stat-badge gems">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="12 2 21 9 12 22 3 9"/></svg>
+          <span id="c-gems">60</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="center-content glass">
+      <div class="chest-col">
+        <div class="sec-head">
+          <h3 class="sec-title">三档离线补给宝箱（解锁高阶部件 / 免费强化 / 资源包）</h3>
+        </div>
+        <div class="chest-grid" id="chest-grid"></div>
+        <div class="chest-reward" id="chest-reward-box" role="status" aria-live="polite">
+          <span class="reward-empty-title">准备开启补给箱</span>
+          <p class="reward-empty-desc">选择上方任意补给箱开启，高概率解锁史诗/传奇武器与航空模块。</p>
+        </div>
+      </div>
+
+      <div class="mission-col">
+        <div class="sec-head">
+          <h3 class="sec-title">4 项离线可重复任务</h3>
+          <span class="sec-meta">领奖后自动重置循环</span>
+        </div>
+        <div class="mission-list" id="mission-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       4. BATTLE HUD (INDUSTRIAL TELEMETRY)
+       ========================================================= -->
+  <section id="hud-screen" class="screen hidden" aria-label="战斗遥测界面">
+    <div class="hud-top-left">
+      <div class="hud-meta-row">
+        <div class="stat-badge coins compact">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>
+          <span id="hud-coins">800</span>
+        </div>
+        <div class="hud-veh-chip glass" id="hud-vehicle-chip">钢铁堡垒 MK-IV</div>
+      </div>
+
+      <div class="hud-sandbox-bar glass hidden" id="hud-sandbox-bar" aria-label="物理试驾沙盒快捷控制">
+        <div class="sb-stats">
+          <span>穿环 <strong id="hud-sb-rings">0/10</strong></span>
+          <span>靶车 <strong id="hud-sb-targets">0</strong></span>
+          <span>极速 <strong id="hud-sb-topspd">0 km/h</strong></span>
+        </div>
+        <div class="sb-actions">
+          <button id="hud-sb-reset-btn" class="pill-btn" type="button" title="瞬移回跑道起点 (R)">回起点 R</button>
+          <button id="hud-sb-respawn-btn" class="pill-btn" type="button" title="重置全部靶车与飞行圆环">刷新靶车</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-top-center glass">
+      <span class="score-num blue" id="hud-score-blue">0</span>
+      <div class="score-mid">
+        <span class="score-mode" id="hud-mode-label">物理试驾</span>
+        <span class="score-timer" id="hud-timer">00:00</span>
+      </div>
+      <span class="score-num red" id="hud-score-red">0</span>
+    </div>
+
+    <div class="hud-top-right">
+      <div class="hud-action-row">
+        <button id="hud-view-btn" class="btn-icon" type="button" title="切换视角 (V)" aria-label="切换视角">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button id="hud-flip-btn" class="btn-icon" type="button" title="翻车扶正 (G)" aria-label="翻车扶正">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button id="hud-gyro-btn" class="btn-icon active" type="button" title="陀螺仪稳定开关 (T)" aria-label="陀螺仪稳定开关">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+        </button>
+        <button id="hud-pause-btn" class="btn-icon" type="button" title="暂停菜单 (P / Esc)" aria-label="暂停">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+        </button>
+      </div>
+      <div class="minimap-wrap">
+        <canvas id="minimap-canvas" width="148" height="148"></canvas>
+      </div>
+      <div class="kill-feed" id="kill-feed" aria-live="polite"></div>
+    </div>
+
+    <div id="banner-toast" class="banner-toast hidden" role="status" aria-live="polite"></div>
+    <div id="hud-race-countdown" class="race-countdown hidden" aria-live="assertive">3</div>
+
+    <div id="respawn-banner" class="respawn-banner hidden" role="status" aria-live="assertive">
+      <h2>载具已解体</h2>
+      <p><span id="respawn-sec">3.0</span> 秒后重新部署</p>
+    </div>
+
+    <!-- Bottom-Left: Structural Integrity / Shield / Energy / Thermal -->
+    <div class="hud-bottom-left glass" aria-label="结构与能源状态">
+      <div class="hud-bar-block">
+        <div class="stat-row">
+          <span class="hud-unit-title" id="hud-unit-name">重装主战坦克</span>
+          <span class="blocks-chip" id="hud-blocks-badge">0/0 块</span>
+        </div>
+        <div class="bar-wrap hp-bar"><div class="bar-fill hp" id="hud-hp-fill" style="width:100%"></div></div>
+        <div class="stat-row sub"><span>结构耐久 HP</span><strong id="hud-hp-text">0 / 0</strong></div>
+      </div>
+
+      <div class="hud-bar-block hidden" id="hud-shield-row">
+        <div class="stat-row sub"><span>能量护盾</span><strong id="hud-shield-text">0 / 0</strong></div>
+        <div class="bar-wrap thin"><div class="bar-fill shield" id="hud-shield-fill" style="width:100%"></div></div>
+      </div>
+
+      <div class="hud-bar-block">
+        <div class="stat-row sub"><span>喷气能源 (Shift)</span><strong id="hud-energy-val">100%</strong></div>
+        <div class="bar-wrap thin"><div class="bar-fill energy" id="hud-energy-fill" style="width:100%"></div></div>
+      </div>
+
+      <div class="hud-bar-block">
+        <div class="stat-row sub"><span>武器热量</span><strong id="hud-heat-val">0%</strong></div>
+        <div class="bar-wrap thin"><div class="bar-fill heat" id="hud-heat-fill" style="width:0%"></div></div>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: Physical Telemetry Instrument Card + Dynamic Control Hints -->
+    <div class="hud-bottom-right glass" aria-label="实时物理遥测仪表与操控提示">
+      <div class="telem-primary">
+        <div class="telem-speed">
+          <strong id="hud-speed-kmh">0</strong>
+          <span>km/h</span>
+        </div>
+        <div class="telem-alt-att">
+          <div class="telem-mini"><span>高度</span><strong id="hud-altitude">0.0 m</strong></div>
+          <div class="telem-mini"><span>俯仰</span><strong id="hud-pitch">+0°</strong></div>
+          <div class="telem-mini"><span>滚转</span><strong id="hud-roll">0°</strong></div>
+        </div>
+      </div>
+
+      <div class="telem-forces">
+        <div class="telem-force-pill"><span>升力</span><strong id="hud-lift-kn">0 kN</strong></div>
+        <div class="telem-force-pill"><span>推力</span><strong id="hud-thrust-kn">0 kN</strong></div>
+      </div>
+
+      <div class="telem-status-row">
+        <span class="status-chip active" id="hud-gyro-chip">陀螺 T · 开</span>
+        <span class="status-chip" id="hud-cam-chip">视角 V · 追尾</span>
+        <span class="status-chip" id="hud-lock-chip">点击锁鼠</span>
+      </div>
+
+      <div class="hud-controls-hint" id="hud-controls-hint">
+        WASD 驾驶 · Space 手刹 · Shift 喷气 · 左键开火 · G 扶正
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       MODALS
+       ========================================================= -->
+  <!-- PAUSE MODAL -->
+  <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+    <div class="modal-card glass">
+      <h2 id="pause-title">战斗已暂停</h2>
+      <p>点击画布锁定鼠标 3D 瞄准（也可按住右键拖拽旋转视角）；按 <strong>V</strong> 切换视角，<strong>T</strong> 开关陀螺稳定，<strong>G</strong> 翻车扶正，<strong>M</strong> 静音。</p>
+      <div class="modal-actions">
+        <button id="resume-btn" class="btn-primary" type="button">继续驾驶</button>
+        <button id="pause-garage-btn" class="btn-secondary" type="button">回 3D 车库</button>
+        <button id="pause-lobby-btn" class="btn-secondary" type="button">返回大厅</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RESULT MODAL -->
+  <div id="result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="res-title">
+    <div class="modal-card glass">
+      <h2 id="res-title">战斗胜利！</h2>
+      <p id="res-sub">表现出色</p>
+      <div class="result-grid">
+        <div class="result-stat"><span id="res-primary-label">本局击杀</span><strong id="res-kills">0</strong></div>
+        <div class="result-stat"><span id="res-secondary-label">总伤害 / 命中率</span><strong id="res-damage">0</strong></div>
+        <div class="result-stat"><span>获得金币</span><strong id="res-coins" class="val-coins">+0</strong></div>
+        <div class="result-stat"><span>获得宝石</span><strong id="res-gems" class="val-gems">+0</strong></div>
+        <div class="result-stat result-stat-wide"><span>指挥官经验</span><strong id="res-xp" class="val-xp">+0 XP</strong></div>
+      </div>
+      <div class="modal-actions">
+        <button id="res-retry-btn" class="btn-primary" type="button">再来一局</button>
+        <button id="res-garage-btn" class="btn-secondary" type="button">去车库改装</button>
+        <button id="res-lobby-btn" class="btn-secondary" type="button">返回大厅</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BLUEPRINT IMPORT / EXPORT MODAL -->
+  <div id="blueprint-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bp-title">
+    <div class="modal-card glass modal-wide">
+      <div class="modal-head">
+        <h2 id="bp-title">蓝图 JSON 导入 / 导出</h2>
+        <button id="bp-close-btn" class="btn-icon" type="button" aria-label="关闭蓝图窗口">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <p class="modal-desc">可复制当前车位蓝图分享给好友，或粘贴 JSON 蓝图字符串导入覆盖当前车位。</p>
+      <label for="bp-textarea" class="sr-only">蓝图 JSON 数据</label>
+      <textarea id="bp-textarea" class="bp-textarea" rows="8" spellcheck="false" placeholder="在此粘贴蓝图 JSON..."></textarea>
+      <div class="feedback-box hidden" id="bp-status" role="status" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button id="bp-copy-btn" class="btn-secondary" type="button">复制当前 JSON</button>
+        <button id="bp-import-btn" class="btn-primary" type="button">导入到当前车位</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WEBGL ERROR FALLBACK MODAL -->
+  <div id="error-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="error-title">
+    <div class="modal-card glass">
+      <h2 id="error-title" class="val-danger">无法启动 3D 渲染引擎</h2>
+      <p id="error-msg">浏览器未开启 WebGL 或显卡上下文初始化失败，请开启浏览器硬件加速后重试。</p>
+      <div class="modal-actions">
+        <button id="error-retry-btn" class="btn-primary" type="button">重新加载页面</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STRICT DAG SCRIPT LOAD ORDER (TECH_CONTRACT.md Section 1.2) -->
+  <script src="js/math.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/chest.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/voxel-parts.js"></script>
+  <script src="js/physics.js"></script>
+  <script src="js/maps.js"></script>
+  <script src="js/garage.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/battle.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
